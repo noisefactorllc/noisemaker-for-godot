@@ -60,6 +60,7 @@ func _init() -> void:
 	var compiled := 0
 	var attempted := 0
 	var probe_frames := {}
+	var probe_textures: Array[RID] = []
 
 	for namespace_name in DirAccess.get_directories_at(EFFECTS_DIR):
 		var definition_dir := EFFECTS_DIR.path_join(namespace_name)
@@ -118,9 +119,10 @@ func _init() -> void:
 					# backend compiles its library. Creating a pipeline checks that stage.
 					var attachment_count := int(pass_spec.get("drawBuffers", 1))
 					if not probe_frames.has(attachment_count):
-						var textures := []
+						var textures: Array[RID] = []
 						for _i in attachment_count:
 							textures.append(backend.call("_make_tex", 32, 32, RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT))
+						probe_textures.append_array(textures)
 						probe_frames[attachment_count] = rd.framebuffer_create(textures)
 					var fb: RID = probe_frames[attachment_count]
 					if not fb.is_valid():
@@ -144,4 +146,14 @@ func _init() -> void:
 		printerr("SHADER_SWEEP failed=", failed)
 	var ok := missing.is_empty() and failed.is_empty()
 	print("SHADER_SWEEP compiled=%d missing=%d failed=%d" % [compiled, missing.size(), failed.size()])
+
+	# The backend closes its pipelines before the sweep releases their probe targets.
+	backend.close()
+	for framebuffer: RID in probe_frames.values():
+		if framebuffer.is_valid():
+			rd.free_rid(framebuffer)
+	for texture in probe_textures:
+		if texture.is_valid():
+			rd.free_rid(texture)
+	rd.free()
 	quit(0 if ok else 1)
