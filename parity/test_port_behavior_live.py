@@ -19,6 +19,7 @@ GODOT = Path(os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/God
 RENDERER = "res://addons/noisemaker/tools/render_graph.gd"
 GRID_ASPECT_PROBE = REPO / "parity" / "grid_aspect_probe.gd"
 EDGE_FACE_PROBE = REPO / "parity" / "edge_face_probe.gd"
+ISO_RAY_PROBE = REPO / "parity" / "iso_ray_probe.gd"
 # The three ported shaders these tests exercise. The edge-face probe extracts its
 # functions from the live landscape.glsl; the aspect and frame-shape renders run
 # the live agent.glsl and heightmap3d precompute.glsl.
@@ -213,6 +214,24 @@ class LandscapeEdgeFaceTests(unittest.TestCase):
         log = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, log)
         self.assertIn("NM_EDGE_FACE_PROBE: PASS cases=8", log, log)
+
+
+@unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
+class IsoRayProbeTests(unittest.TestCase):
+    def test_pinned_isometric_ray_helpers_hold_on_gpu(self):
+        self.assertTrue((REPO / LANDSCAPE_SHADER).is_file())
+        result = run_windowed(
+            [
+                str(GODOT),
+                "--path", str(REPO / "godot"),
+                "--script", str(ISO_RAY_PROBE),
+                "--position", "5000,5000",
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        log = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, log)
+        self.assertIn("NM_ISO_RAY_PROBE: PASS cases=12", log, log)
 
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
