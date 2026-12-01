@@ -2,6 +2,7 @@ extends SceneTree
 
 const SinkManager := preload("res://addons/noisemaker/runtime/sink.gd")
 const FrameExportQueue := preload("res://addons/noisemaker/runtime/frame_export.gd")
+const RenderingDeviceFrameExport := preload("res://addons/noisemaker/runtime/rendering_device_frame_export.gd")
 const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
 
 
@@ -110,6 +111,7 @@ func _init() -> void:
 	_test_sink_manager()
 	_test_frame_export_queue()
 	_test_frame_export_reentrant_callbacks()
+	_test_null_rendering_device_export()
 	_test_backend_api()
 	_test_sink_error_reporting()
 	print("OUTPUT_RUNTIME_TEST: ", "PASS" if _ok else "FAIL")
@@ -249,6 +251,20 @@ func _test_frame_export_reentrant_callbacks() -> void:
 	_expect(reconfigure_seen.is_empty() and reconfigure_queue.stats["completed"] == 1,
 		"reconfiguring in on_frame defers newly queued slots until the next poll")
 	reconfigure_queue.close()
+
+
+func _test_null_rendering_device_export() -> void:
+	var adapter = RenderingDeviceFrameExport.new(null)
+	var slot = adapter.create_slot(0, {
+		"width": 4, "height": 2, "format": "rgba8unorm",
+		"colorSpace": "srgb", "alphaMode": "straight", "fps": 60.0,
+	})
+	var texture := RenderingServer.canvas_item_create()
+	_expect(texture.is_valid() and slot is Dictionary, "null-device probe has a valid RID and slot")
+	_expect(adapter.begin(slot, texture, 0.0) == ERR_UNAVAILABLE,
+		"frame export begin refuses a null RenderingDevice without a script error")
+	RenderingServer.free_rid(texture)
+	adapter.destroy_slot(slot)
 
 
 func _test_backend_api() -> void:

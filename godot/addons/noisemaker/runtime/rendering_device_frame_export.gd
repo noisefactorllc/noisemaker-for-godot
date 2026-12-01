@@ -25,7 +25,7 @@ func create_slot(index: int, descriptor: Dictionary):
 
 
 func begin(slot: Dictionary, texture: RID, _timestamp: float) -> int:
-	if not _usable(slot) or slot["pending"]:
+	if rd == null or not _usable(slot) or slot["pending"]:
 		return ERR_UNAVAILABLE
 	if not texture.is_valid() or not rd.texture_is_valid(texture):
 		return ERR_DOES_NOT_EXIST
@@ -146,4 +146,4 @@ func _valid_descriptor(descriptor: Dictionary) -> bool:
 
 
 func _usable(slot) -> bool:
-	return slot is Dictionary and not slot.get("destroyed", true)
+	return rd != null and slot is Dictionary and not slot.get("destroyed", true)
