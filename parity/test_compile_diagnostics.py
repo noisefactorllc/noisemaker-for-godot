@@ -7,6 +7,7 @@ baseline, which is the farthest a headless run can go without a GPU). Covers bot
 entry points: tools/render_graph.gd and tools/present.gd.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ SEARCH = "search synth, filter, render, points, mixer, classicNoisedeck, synth3d
 VALID = SEARCH + "noise().grade().write(o0)\n\nrender(o0)\n"
 UNKNOWN_EFFECT = SEARCH + "noise().notAnEffect().write(o0)\n\nrender(o0)\n"
 MALFORMED = SEARCH + "noise(.write(o0)\n\nrender(o0)\n"
+INVALID_BOOLEAN = "search synth, filter\nnoise().grain(pause: #ff0000).write(o0)\nrender(o0)\n"
 
 
 def _run(script, args, extra_headless=True):
@@ -31,6 +33,24 @@ def _run(script, args, extra_headless=True):
         cmd.append("--headless")
     cmd += ["--path", str(REPO / "godot"), "--script", script, "--", *args]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+
+
+@unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
+class BooleanCompileDiagnosticsTests(unittest.TestCase):
+    def test_invalid_boolean_reports_effect_name(self):
+        with tempfile.TemporaryDirectory(prefix="nm-bool-diag-") as tmp:
+            dsl = Path(tmp) / "program.dsl"
+            dsl.write_text(INVALID_BOOLEAN)
+            result = _run("res://addons/noisemaker/compiler/_validate_dump.gd", [str(dsl)])
+            log = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, log)
+            dump = next((line.removeprefix("VALIDATEDUMP:") for line in result.stdout.splitlines()
+                         if line.startswith("VALIDATEDUMP:")), None)
+            self.assertIsNotNone(dump, log)
+            diagnostics = json.loads(dump)[str(dsl)]["out"]["diagnostics"]
+            self.assertTrue(any(d["code"] == "S002" and
+                                d["message"] == "Argument out of range for 'pause' in grain()"
+                                for d in diagnostics), diagnostics)
 
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")

@@ -899,7 +899,7 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 		elif dtype == "vec4":
 			args[arg_key] = _resolve_vecn_arg(node, def, dname, call, "vec4", 4, [0, 0, 0, 1])
 		elif dtype == "boolean":
-			args[arg_key] = _resolve_boolean_arg(node, def, dname)
+			args[arg_key] = _resolve_boolean_arg(node, def, dname, call)
 		elif dtype == "member":
 			args[arg_key] = _resolve_member_arg(node, def, call)
 		elif dtype == "volume":
@@ -1019,7 +1019,7 @@ func _is_own_choice(def: Dictionary, name) -> bool:
 	var resolved = _resolve_enum(EnumPaths.apply_enum_prefix([name], EnumPaths.normalize_member_path(enum_path)))
 	return (resolved is float or resolved is int)
 
-func _resolve_boolean_arg(node, def: Dictionary, dname):
+func _resolve_boolean_arg(node, def: Dictionary, dname, call: Dictionary):
 	if node is Dictionary and node.get("type") == "String":
 		_push_diag("S001", node, "String literal not allowed for boolean parameter '%s'" % [dname])
 		return (bool(def.get("default")) if def.get("default") != null else false)
@@ -1035,7 +1035,7 @@ func _resolve_boolean_arg(node, def: Dictionary, dname):
 	if node is Dictionary and node.get("type") == "Ident" and not STATE_VALUES.has(node.get("name")):
 		_push_diag("S003", node)
 	elif node is Dictionary and node.get("type") != null and node.get("type") != "Ident":
-		_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, "?"])
+		_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name", "?")])
 	return (bool(def.get("default")) if def.get("default") != null else false)
 
 func _resolve_member_arg(node, def: Dictionary, call: Dictionary):
