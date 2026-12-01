@@ -370,8 +370,6 @@ func close(options := {}) -> void:
 		release_unique_rids(_pipelines, free_rid)
 		release_unique_rids(_mip_pipelines, free_rid)
 		release_unique_rids(_shaders, free_rid)
-		if _mip_shader.is_valid():
-			rd.free_rid(_mip_shader)
 		release_unique_rids(_textures, free_owned)
 		release_unique_rids(_depth_textures, free_owned)
 		release_unique_rids(_mip_scratch, free_owned)
@@ -1087,7 +1085,7 @@ func tracked_handle_count() -> int:
 			var rid: RID = map[key]
 			if rid.is_valid():
 				count += 1
-	for rid in [_sampler, _mip_sampler, _black_tex, _varr, _vbuf, _mip_shader]:
+	for rid in [_sampler, _mip_sampler, _black_tex, _varr, _vbuf]:
 		if rid.is_valid():
 			count += 1
 	return count
