@@ -31,6 +31,11 @@ func add(sink) -> Callable:
 
 	if _configured:
 		sink.call("configure", _descriptor)
+		if _closed:
+			_close_sink(sink, {})
+			return Callable()
+		if _registrations_by_sink.has(sink):
+			return Callable()
 
 	var registration := {
 		"sink": sink,

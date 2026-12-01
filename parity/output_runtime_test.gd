@@ -10,12 +10,15 @@ class FakeSink extends RefCounted:
 	var configured := []
 	var submitted := []
 	var closes := 0
+	var on_configure := Callable()
 	var on_submit := Callable()
 	var accept := true
 	var defer := false
 
 	func configure(descriptor: Dictionary) -> void:
 		configured.append(descriptor)
+		if on_configure.is_valid():
+			on_configure.call()
 
 	func submit(texture, timestamp: float) -> bool:
 		submitted.append([texture, timestamp])
@@ -109,6 +112,7 @@ var _ok := true
 
 func _init() -> void:
 	_test_sink_manager()
+	_test_sink_reentrant_configuration()
 	_test_frame_export_queue()
 	_test_frame_export_reentrant_callbacks()
 	_test_null_rendering_device_export()
@@ -165,6 +169,37 @@ func _test_sink_manager() -> void:
 	_expect(not defer_manager.should_defer_render(), "cleared sinks do not defer")
 	defer_manager.close()
 	_expect(not defer_manager.should_defer_render(), "closed manager does not defer")
+
+
+func _test_sink_reentrant_configuration() -> void:
+	var closing_manager = SinkManager.new()
+	closing_manager.configure({"width": 16})
+	var closing_sink := FakeSink.new()
+	closing_sink.on_configure = func(): closing_manager.close()
+	var remove_closed: Callable = closing_manager.add(closing_sink)
+	_expect(not remove_closed.is_valid() and closing_sink.closes == 1,
+		"closing during configure closes the new sink and returns no registration")
+	_expect(closing_manager.stats.is_empty() and closing_manager._registrations.is_empty()
+		and closing_manager._registrations_by_sink.is_empty(),
+		"closing during configure leaves no sink registered")
+	closing_sink.on_configure = Callable()
+
+	var duplicate_manager = SinkManager.new()
+	duplicate_manager.configure({"width": 16})
+	var duplicate_sink := FakeSink.new()
+	var entered := [false]
+	var nested_removes := []
+	duplicate_sink.on_configure = func():
+		if not entered[0]:
+			entered[0] = true
+			nested_removes.append(duplicate_manager.add(duplicate_sink))
+	var outer_remove: Callable = duplicate_manager.add(duplicate_sink)
+	_expect(not outer_remove.is_valid() and nested_removes.size() == 1
+		and nested_removes[0].is_valid() and duplicate_manager.stats.size() == 1,
+		"reentrant add during configure registers a sink only once")
+	duplicate_manager.close()
+	_expect(duplicate_sink.closes == 1, "reentrantly added sink closes once")
+	duplicate_sink.on_configure = Callable()
 
 
 func _test_frame_export_queue() -> void:
