@@ -92,6 +92,9 @@ func _init() -> void:
 		_fail("RD_NULL: RenderingDevice unavailable (run non-headless, with a window)")
 		quit(1)
 		return
+	# Every RID created below lands here so each exit path can free the GPU
+	# resources explicitly before the device goes away.
+	var trash: Array[RID] = []
 	var reference_root := OS.get_environment("NM_REFERENCE_ROOT")
 	if reference_root.is_empty():
 		_fail("NM_REFERENCE_ROOT is not set; the pinned reference implementation is required")
@@ -109,6 +112,8 @@ func _init() -> void:
 	var live_chain := _extract_chain(live_src, "_live")
 	var ref_chain := _extract_chain(ref_src, "_ref")
 	if live_chain == "" or ref_chain == "":
+		for ti in range(trash.size() - 1, -1, -1):
+			rd.free_rid(trash[ti])
 		rd.free()
 		quit(1)
 		return
@@ -151,15 +156,20 @@ void main() {
 		var e := spirv.get_stage_compile_error(stage)
 		if e != "":
 			_fail("shader compile failed: " + e)
+			for ti in range(trash.size() - 1, -1, -1):
+				rd.free_rid(trash[ti])
 			rd.free()
 			quit(1)
 			return
 	var shader := rd.shader_create_from_spirv(spirv)
 	if not shader.is_valid():
 		_fail("shader link failed")
+		for ti in range(trash.size() - 1, -1, -1):
+			rd.free_rid(trash[ti])
 		rd.free()
 		quit(1)
 		return
+	trash.append(shader)
 
 	# Deterministic volume: analytic alpha (1.0 where (x+y+z) % 3 != 0) gives
 	# rays a mix of solid and empty cells; rgb carry a repeating gradient.
@@ -179,6 +189,8 @@ void main() {
 			volume_bytes, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
 	var geo_tex := _make_tex(rd, VOLUME_SIZE, VOLUME_SIZE * VOLUME_SIZE, usage,
 			volume_bytes, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
+	trash.append(volume_tex)
+	trash.append(geo_tex)
 
 	var case_bytes := PackedByteArray()
 	case_bytes.resize(CASE_COUNT * 16 * 2)
@@ -202,33 +214,43 @@ void main() {
 			case_bytes.encode_float((CASE_COUNT + idx) * 16 + comp * 4,
 					[direction.x, direction.y, direction.z, leave][comp])
 	var ubo := rd.uniform_buffer_create(case_bytes.size(), case_bytes)
+	trash.append(ubo)
 
+	var cache_sampler := rd.sampler_create(RDSamplerState.new())
+	var geo_sampler := rd.sampler_create(RDSamplerState.new())
 	var u_cache := RDUniform.new()
 	u_cache.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 	u_cache.binding = 0
-	u_cache.add_id(rd.sampler_create(RDSamplerState.new()))
+	u_cache.add_id(cache_sampler)
 	u_cache.add_id(volume_tex)
 	var u_geo := RDUniform.new()
 	u_geo.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 	u_geo.binding = 1
-	u_geo.add_id(rd.sampler_create(RDSamplerState.new()))
+	u_geo.add_id(geo_sampler)
 	u_geo.add_id(geo_tex)
 	var u_ubo := RDUniform.new()
 	u_ubo.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 	u_ubo.binding = 2
 	u_ubo.add_id(ubo)
 	var set0 := rd.uniform_set_create([u_cache, u_geo, u_ubo], shader, 0)
+	trash.append(cache_sampler)
+	trash.append(geo_sampler)
+	trash.append(set0)
 
 	var targets := []
 	var target_usage := RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT \
 			| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 	for a in 4:
-		targets.append(_make_tex(rd, CASE_COUNT, 1, target_usage, PackedByteArray(),
-				RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT))
+		var target := _make_tex(rd, CASE_COUNT, 1, target_usage, PackedByteArray(),
+				RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT)
+		targets.append(target)
+		trash.append(target)
 	var fb := rd.framebuffer_create(targets)
+	trash.append(fb)
 
 	var verts := PackedFloat32Array([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0])
 	var vbuf := rd.vertex_buffer_create(verts.size() * 4, verts.to_byte_array())
+	trash.append(vbuf)
 	var attr := RDVertexAttribute.new()
 	attr.location = 0
 	attr.format = RenderingDevice.DATA_FORMAT_R32G32_SFLOAT
@@ -236,6 +258,7 @@ void main() {
 	attr.offset = 0
 	var vfmt := rd.vertex_format_create([attr])
 	var varr := rd.vertex_array_create(3, vfmt, [vbuf])
+	trash.append(varr)
 
 	var blend := RDPipelineColorBlendState.new()
 	for a in 4:
@@ -243,12 +266,15 @@ void main() {
 	var pipeline := rd.render_pipeline_create(shader, rd.framebuffer_get_format(fb),
 			vfmt, RenderingDevice.RENDER_PRIMITIVE_TRIANGLES, RDPipelineRasterizationState.new(),
 			RDPipelineMultisampleState.new(), RDPipelineDepthStencilState.new(), blend)
+	trash.append(pipeline)
 	var clears := PackedColorArray()
 	for a in 4:
 		clears.push_back(Color(0, 0, 0, 0))
 	var dl := rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears)
 	if dl == -1:
 		_fail("draw_list_begin failed")
+		for ti in range(trash.size() - 1, -1, -1):
+			rd.free_rid(trash[ti])
 		rd.free()
 		quit(1)
 		return
@@ -278,5 +304,7 @@ void main() {
 		print(PREFIX + ": FAIL cases=", CASE_COUNT, " mismatches=", failures.size())
 		for f in failures.slice(0, 8):
 			print(PREFIX + "_FAIL case=%d channel=%d live=0x%08x ref=0x%08x" % [f["case"], f["channel"], f["live"], f["ref"]])
+	for ti in range(trash.size() - 1, -1, -1):
+		rd.free_rid(trash[ti])
 	rd.free()
 	quit(0 if failures.is_empty() else 1)
