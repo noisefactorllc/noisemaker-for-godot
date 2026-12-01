@@ -503,10 +503,7 @@ trap 'rc=$?; rmdir "$LOCKDIR" 2>/dev/null || true; release_cache_lock; printf "G
 # self-contained (per-case output paths and logs), so the heavy per-case work
 # runs concurrently under a bounded job count. Default keeps every required
 # case of the native profile overlapping; NM_CASE_JOBS=1 restores sequential
-# execution. On a host that caps /dev/shm far below what the default overlap
-# needs, the concurrent browsers crash each other ("Target crashed") and
-# every such mint records a skip, so the un-set default falls back to the
-# proven sequential single job there (see the mint_jobs default below).
+# execution.
 # Phase 1 (concurrent): mint each case's golden and graph with the browser
 # harness. Browsers parallelize cleanly; this is the cold path's dominant
 # cost. Phase 2 (sequential): render and classify with Godot — concurrent
@@ -535,12 +532,8 @@ mint_case () {
       fi
       # A stalled browser mint would otherwise burn the engine command's
       # whole deadline silently; bound it (see bound_ms above) so the stall
-      # exits as a named failure early, in time for the mint phase. The
-      # bound must exceed the heaviest case's legitimate mint (a 30 s
-      # fluid-state policy takes over 70 s on a slow host) while staying
-      # inside the engine deadline; the inner watchdog (see
-      # SHADE_MINT_WATCHDOG_MS below) names the stall first.
-      if ! bound_ms 180000 node "$ROOT/parity/export-and-render.mjs" "$prog" "$ROOT/parity/out" \
+      # exits as a named failure early, in time for the mint phase.
+      if ! bound_ms 90000 node "$ROOT/parity/export-and-render.mjs" "$prog" "$ROOT/parity/out" \
           "${mint_args[@]}" > "$ROOT/parity/out/$case.mint.log" 2>&1; then
         if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
           tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
@@ -674,31 +667,7 @@ run_case () {
 }
 
 # Phase 1: mints overlap (bounded), each captured in its own log.
-mint_jobs="${NM_CASE_JOBS:-}"
-if [ -z "$mint_jobs" ]; then
-  # Concurrent chromium mints allocate /dev/shm together, and a host that
-  # caps that filesystem small (64 MB sandboxes are common) kills every
-  # browser past the cap: the mint dies with "Target crashed" and the case
-  # records a skip that no rerun of the same command fixes. Probe the
-  # filesystem once here: keep the default 8-way overlap where it is large
-  # enough (512 MB or more), and run the mints sequentially where it is
-  # not. Sequential mints are slower but each is bounded, and the gate's
-  # rendered result is identical (see NM_CASE_JOBS above).
-  shm_kb=""
-  if command -v df >/dev/null 2>&1; then
-    shm_kb="$(df -k /dev/shm 2>/dev/null | awk 'NR==2{print $2}')"
-  fi
-  case "${shm_kb:-0}" in
-    ''|*[!0-9]*) mint_jobs=1 ;;
-    *) if [ "$shm_kb" -ge 524288 ]; then mint_jobs=8; else mint_jobs=1; fi ;;
-  esac
-fi
-# Keep the mint harness's inner watchdog below this gate's 180 s outer mint
-# bound: on a slow host a legitimate heavy mint (30 s fluid-state policy)
-# can outlast the harness's 60 s default and die as a skip, while the inner
-# watchdog must stay the first to name a true stall. An explicit
-# SHADE_MINT_WATCHDOG_MS wins.
-export SHADE_MINT_WATCHDOG_MS="${SHADE_MINT_WATCHDOG_MS:-170000}"
+mint_jobs="${NM_CASE_JOBS:-8}"
 mint_pids=()
 for case in "${CASES[@]}"; do
   mint_case "$case" > "$ROOT/parity/out/$case.mintphase.log" 2>&1 &
