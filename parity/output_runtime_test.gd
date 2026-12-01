@@ -109,6 +109,7 @@ var _ok := true
 func _init() -> void:
 	_test_sink_manager()
 	_test_frame_export_queue()
+	_test_frame_export_reentrant_callbacks()
 	_test_backend_api()
 	_test_sink_error_reporting()
 	print("OUTPUT_RUNTIME_TEST: ", "PASS" if _ok else "FAIL")
@@ -209,6 +210,45 @@ func _test_frame_export_queue() -> void:
 		and invalid_queue.stats["failed"] == 1 and delivery_errors == [ERR_INVALID_PARAMETER],
 		"a callback invalidated during readback fails delivery without stranding its slot")
 	invalid_queue.close()
+
+
+func _test_frame_export_reentrant_callbacks() -> void:
+	var descriptor := {
+		"width": 4, "height": 2, "format": "rgba8unorm",
+		"colorSpace": "srgb", "alphaMode": "straight", "fps": 60.0,
+	}
+	var close_adapter := FakeAdapter.new()
+	var close_queue = FrameExportQueue.new(close_adapter, {"slots": 2})
+	close_queue.configure(descriptor)
+	var close_seen := []
+	close_queue.enqueue("first", 1.0, func(_frame, _timestamp, _context):
+		close_seen.append(close_queue.stats["completed"])
+		close_queue.close())
+	close_queue.enqueue("second", 2.0, func(_frame, _timestamp, _context): close_seen.append(99))
+	close_adapter.complete(0, "first-frame")
+	close_adapter.complete(1, "second-frame")
+	close_queue.poll()
+	_expect(close_seen == [1] and close_queue.stats["completed"] == 1,
+		"closing in on_frame counts the delivered frame and stops later slots")
+
+	var reconfigure_adapter := FakeAdapter.new()
+	var reconfigure_queue = FrameExportQueue.new(reconfigure_adapter, {"slots": 2})
+	reconfigure_queue.configure(descriptor)
+	var reconfigure_seen := []
+	reconfigure_queue.enqueue("first", 1.0, func(_frame, _timestamp, _context):
+		reconfigure_queue.configure(descriptor)
+		reconfigure_queue.enqueue("replacement-a", 3.0, func(_a, _b, _c): pass)
+		reconfigure_queue.enqueue("replacement-b", 4.0,
+			func(_a, _b, _c): reconfigure_seen.append("replacement-b"))
+		reconfigure_adapter.complete(2, "replacement-a-frame")
+		reconfigure_adapter.complete(3, "replacement-b-frame"))
+	reconfigure_queue.enqueue("second", 2.0, func(_frame, _timestamp, _context): reconfigure_seen.append("old-second"))
+	reconfigure_adapter.complete(0, "first-frame")
+	reconfigure_adapter.complete(1, "second-frame")
+	reconfigure_queue.poll()
+	_expect(reconfigure_seen.is_empty() and reconfigure_queue.stats["completed"] == 1,
+		"reconfiguring in on_frame defers newly queued slots until the next poll")
+	reconfigure_queue.close()
 
 
 func _test_backend_api() -> void:

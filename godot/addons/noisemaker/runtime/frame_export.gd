@@ -15,6 +15,7 @@ var _on_error := Callable()
 var _slots := []
 var _configured := false
 var _closed := false
+var _configuration_epoch := 0
 
 
 func _init(p_adapter, options := {}) -> void:
@@ -38,6 +39,7 @@ func _init(p_adapter, options := {}) -> void:
 func configure(descriptor: Dictionary) -> int:
 	if _closed:
 		return ERR_UNAVAILABLE
+	_configuration_epoch += 1
 	var destroy_error := _destroy_slots()
 	_configured = false
 	if destroy_error != OK:
@@ -92,7 +94,10 @@ func enqueue(texture, timestamp: float, on_frame: Callable, context = null) -> b
 func poll() -> void:
 	if not _configured or _closed:
 		return
+	var epoch := _configuration_epoch
 	for record in _slots:
+		if not _configured or _closed or _configuration_epoch != epoch:
+			return
 		if not record["pending"]:
 			continue
 		var ready = adapter.call("poll", record["adapter_slot"])
@@ -117,14 +122,17 @@ func poll() -> void:
 			stats["failed"] += 1
 			_report(ERR_INVALID_PARAMETER)
 			continue
-		on_frame.call(frame, timestamp, context)
 		stats["completed"] += 1
+		on_frame.call(frame, timestamp, context)
+		if not _configured or _closed or _configuration_epoch != epoch:
+			return
 
 
 func close(options := {}) -> void:
 	if _closed:
 		return
 	_closed = true
+	_configuration_epoch += 1
 	_configured = false
 	if options.get("backendLost", false):
 		_abandon_slots()
