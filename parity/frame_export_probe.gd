@@ -137,6 +137,9 @@ func _init() -> void:
 	if sink_ok and metadata_ok and pixels_ok:
 		print("FRAME_EXPORT_TEST: PASS premultiplied=", premultiplied_bytes.slice(16, 20),
 			" straight=", straight_bytes.slice(16, 20), " opaque=", opaque_bytes.slice(0, 4))
+		# Free the local RenderingDevice (and every RID the backend still holds)
+		# before the engine tears down, so exit does not abort on leaked GPU state.
+		rd.free()
 		quit(0)
 	else:
 		printerr("FRAME_EXPORT_TEST: FAIL premultiplied=", premultiplied_bytes,
