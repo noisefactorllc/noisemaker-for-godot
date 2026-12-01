@@ -125,7 +125,12 @@ function projectPass (pass) {
   const out = { name: pass.name, program: pass.program }
   out.inputs = pass.inputs || {}
   if (pass.uniforms !== undefined) out.uniforms = pass.uniforms
-  out.outputs = pass.outputs || {}
+  if (pass.outputs !== undefined || pass.storageTextures === undefined) {
+    out.outputs = pass.outputs || {}
+  }
+  if (pass.storageTextures !== undefined) out.storageTextures = pass.storageTextures
+  if (pass.workgroups !== undefined) out.workgroups = pass.workgroups
+  if (pass.storageBuffers !== undefined) out.storageBuffers = pass.storageBuffers
   // Execution modifiers (mostly used by agent/compute effects).
   if (pass.drawMode !== undefined) out.drawMode = pass.drawMode
   if (pass.drawBuffers !== undefined) out.drawBuffers = pass.drawBuffers

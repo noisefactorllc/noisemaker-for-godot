@@ -107,6 +107,28 @@ class DefinitionConverterCliTests(unittest.TestCase):
         self.assertEqual(json.loads((self.output / "synth" / "probe.json").read_text())["func"], "probe")
         self.assertFalse((self.output / "synth" / "other.json").exists())
 
+    def test_compute_pass_preserves_storage_fields_without_outputs(self):
+        effect = self.reference / "shaders" / "effects" / "synth" / "probe" / "definition.js"
+        effect.write_text("export default " + json.dumps({
+            "namespace": "synth", "func": "probe", "globals": {},
+            "passes": [{
+                "name": "compute", "program": "compute", "inputs": {},
+                "type": "compute", "entryPoint": "main",
+                "storageTextures": {"outputBuffer": "outputTex"},
+                "workgroups": [8, 8, 1],
+                "storageBuffers": {"scratch": "node_buf"},
+            }],
+        }) + ";\n")
+
+        result = self.run_converter("synth/probe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        converted = json.loads((self.output / "synth" / "probe.json").read_text())
+        converted_pass = converted["passes"][0]
+        self.assertEqual(converted_pass["storageTextures"], {"outputBuffer": "outputTex"})
+        self.assertEqual(converted_pass["workgroups"], [8, 8, 1])
+        self.assertEqual(converted_pass["storageBuffers"], {"scratch": "node_buf"})
+        self.assertNotIn("outputs", converted_pass)
+
 
 class HarnessContractTests(unittest.TestCase):
     def setUp(self):
