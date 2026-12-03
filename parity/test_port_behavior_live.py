@@ -221,7 +221,30 @@ class LandscapeEdgeFaceTests(unittest.TestCase):
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
 class IsoRayProbeTests(unittest.TestCase):
-    def test_restored_isometric_ray_arithmetic_matches_the_pinned_reference(self):
+    def test_heightmap_voxel_ray_matches_reference_at_grazing_pixel(self):
+        from PIL import Image
+
+        version = run_windowed([str(GODOT), "--version"],
+                               capture_output=True, text=True, timeout=15)
+        self.assertEqual(version.returncode, 0, version.stdout + version.stderr)
+        case = "heightmap3d_landscape"
+        result = run_windowed(
+            ["bash", "scripts/parity-summary", case], cwd=REPO,
+            env={**os.environ, "NM_ENGINE_DEADLINE_MS": "180000"},
+            capture_output=True, text=True, timeout=210,
+        )
+        log = result.stdout + result.stderr
+        with Image.open(REPO / "parity/out" / f"{case}.golden.png") as golden:
+            reference = golden.convert("RGBA").getpixel((53, 131))
+        with Image.open(REPO / "parity/out" / f"{case}.candidate.png") as candidate:
+            actual = candidate.convert("RGBA").getpixel((53, 131))
+        self.assertLessEqual(
+            max(abs(a - b) for a, b in zip(reference, actual)), 2,
+            f"voxel ray at (53,131): reference={reference}, Godot={actual}\n{log}",
+        )
+        self.assertEqual(result.returncode, 0, log)
+
+    def test_isosurface_trace_matches_the_pinned_reference(self):
         self.assertTrue((REPO / LANDSCAPE_SHADER).is_file())
         result = run_windowed(
             [

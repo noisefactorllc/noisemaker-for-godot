@@ -1,16 +1,11 @@
-# iso_ray_probe.gd — windowed GPU parity probe for the restored isometric ray
-# arithmetic in landscape.glsl (render/renderLandscape3d).
+# iso_ray_probe.gd — windowed GPU parity probe for the continuous isosurface
+# trace in landscape.glsl (render/renderLandscape3d).
 #
-# The ported shader once carried its own pinned helper block (divRound, pin,
-# productError, pin3). The reference implementation does not have those helpers,
-# so the old bit-pattern probe lost its subject when the shader was restored to
-# the reference arithmetic. This replacement keeps the same guarantee at the new
-# subject: it extracts the live isometric ray chain (traceIsosurface and the
-# atlas helpers it marches through) from the live shader AND from the pinned
-# reference implementation, compiles both variants into one fragment program,
-# marches identical rays through identical volumes on the real GPU, and asserts
-# bit-identical hit distances and hit positions. Prints
-# "NM_ISO_RAY_PROBE: PASS cases=N" or FAIL detail lines.
+# Extract the atlas helpers and traceIsosurface from the live shader and pinned
+# reference, march identical rays through identical volumes, and compare hit
+# positions and distances. The separate voxel branch uses the reference
+# divRound, pin and pin3 helpers; its grazing-pixel regression lives in
+# test_port_behavior_live.py.
 extends SceneTree
 
 const SHADER_PATH := "res://addons/noisemaker/shaders/effects/render/renderLandscape3d/landscape.glsl"
