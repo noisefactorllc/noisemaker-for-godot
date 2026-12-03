@@ -20,9 +20,12 @@ RENDERER = "res://addons/noisemaker/tools/render_graph.gd"
 GRID_ASPECT_PROBE = REPO / "parity" / "grid_aspect_probe.gd"
 EDGE_FACE_PROBE = REPO / "parity" / "edge_face_probe.gd"
 ISO_RAY_PROBE = REPO / "parity" / "iso_ray_probe.gd"
-# The three ported shaders these tests exercise. The edge-face probe extracts its
+VIEWPORT_PROBE = REPO / "parity" / "viewport_probe.gd"
+# The ported runtime and shaders these tests exercise. The edge-face probe extracts its
 # functions from the live landscape.glsl; the aspect and frame-shape renders run
-# the live agent.glsl and heightmap3d precompute.glsl.
+# the live agent.glsl and heightmap3d precompute.glsl; the viewport probe exercises
+# execute_pass() viewport resolution and RenderingDevice draw-list scoping in nm_backend.gd.
+BACKEND_SCRIPT = "godot/addons/noisemaker/runtime/nm_backend.gd"
 HEIGHT_GRID_SHADER = "godot/addons/noisemaker/shaders/effects/points/heightGrid/agent.glsl"
 LANDSCAPE_SHADER = "godot/addons/noisemaker/shaders/effects/render/renderLandscape3d/landscape.glsl"
 HEIGHTMAP_SHADER = "godot/addons/noisemaker/shaders/effects/synth3d/heightmap3d/precompute.glsl"
@@ -247,6 +250,19 @@ class RuntimeTargetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, log)
         self.assertNotIn("SCRIPT ERROR", log, log)
         self.assertIn("NM_RUNTIME_TARGETS: PASS", log, log)
+
+    def test_pass_viewport_scopes_rendered_pixels_on_gpu(self):
+        self.assertTrue((REPO / BACKEND_SCRIPT).is_file())
+        result = run_windowed(
+            [str(GODOT), "--path", str(REPO / "godot"),
+             "--script", str(VIEWPORT_PROBE),
+             "--position", "5000,5000"],
+            capture_output=True, text=True, timeout=90,
+        )
+        log = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, log)
+        self.assertNotIn("SCRIPT ERROR", log, log)
+        self.assertIn("NM_VIEWPORT_PROBE: PASS", log, log)
 
 
 if __name__ == "__main__":

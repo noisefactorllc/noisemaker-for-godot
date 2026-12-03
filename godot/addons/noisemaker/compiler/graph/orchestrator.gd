@@ -259,7 +259,7 @@ func _normalize_pass(p: Dictionary, programs: Dictionary, define_map: Dictionary
 					out["uniforms"].erase(global_key)
 
 	# optional execution modifiers (only when present)
-	for opt_key in ["drawMode", "count", "countUniform", "drawBuffers", "blend", "repeat", "clear", "conditions", "storageTextures"]:
+	for opt_key in ["drawMode", "count", "countUniform", "drawBuffers", "blend", "repeat", "clear", "conditions", "storageTextures", "viewport"]:
 		if p.has(opt_key):
 			out[opt_key] = p[opt_key]
 

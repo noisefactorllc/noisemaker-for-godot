@@ -681,7 +681,7 @@ func _ensure_default_mesh_texture(tex_id: String) -> bool:
 	_tex_fmt[tex_id] = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	return true
 
-func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
+func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}, min_dim: int = 1) -> int:
 	# Subset of reference/04 §9 resolveDimension. number | "screen"/"auto"/
 	# "input"/"resolution" | "N%" | {screenDivide,default} | {scale,clamp} |
 	# {param,paramDefault}. True per-pass "input" sizing is staged; at top level
@@ -691,13 +691,13 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 	# PARITY: screenDivide uses ROUND; param/scale use FLOOR (§9). Divisor/param values come
 	# from the merged pass uniforms (e.g. zoom_chain_0).
 	if typeof(d) == TYPE_FLOAT or typeof(d) == TYPE_INT:
-		return max(1, int(d))
+		return max(min_dim, int(d))
 	if typeof(d) == TYPE_STRING:
 		var s := str(d)
 		if s == "screen" or s == "auto" or s == "input" or s == "resolution":
 			return screen_size
 		if s.ends_with("%"):
-			return max(1, int(floor(screen_size * s.substr(0, s.length() - 1).to_float() / 100.0)))
+			return max(min_dim, int(floor(screen_size * s.substr(0, s.length() - 1).to_float() / 100.0)))
 	if typeof(d) == TYPE_DICTIONARY:
 		if d.has("screenDivide"):
 			var key := str(d["screenDivide"])
@@ -710,7 +710,7 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 				div = d.get("default", 1)
 			if div == null or float(div) == 0.0:
 				div = d.get("default", 1)
-			return max(1, int(round(screen_size / float(div))))
+			return max(min_dim, int(round(screen_size / float(div))))
 		if d.has("scale"):
 			var c := int(floor(screen_size * float(d["scale"])))
 			if d.has("clamp"):
@@ -719,7 +719,7 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 					c = max(c, int(cl["min"]))
 				if cl.has("max"):
 					c = min(c, int(cl["max"]))
-			return max(1, c)
+			return max(min_dim, c)
 		if d.has("param"):
 			var pk := str(d["param"])
 			var has_param := uniforms.has(pk) and uniforms[pk] != null
@@ -746,7 +746,7 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 						val = float(val) * float(d["multiply"])
 					if d.has("power"):
 						val = pow(float(val), float(d["power"]))
-			return max(1, int(floor(float(val))))
+			return max(min_dim, int(floor(float(val))))
 	# Unknown dimension forms keep the historical screen-size fallback (no new
 	# rejection of previously accepted input), but surface it as a structured
 	# diagnostic instead of pure silence. An absent spec is a default, not an
@@ -759,6 +759,40 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 			"[nm_backend] Unknown dimension spec %s; falling back to screen size" % key,
 			{"stage": "dimension", "spec": key, "fallback": "screen"})
 	return screen_size
+
+# Port of reference Pipeline.resolvePassViewport (upstream 96f336c6): resolve an
+# authored pass viewport spec to {x, y, w, h} numbers. An already-numeric
+# x/y/w/h spec passes through unchanged (legacy contract for manually
+# constructed graph passes). Origins coalesce missing/null to 0 and resolve
+# with a 0 minimum; sizes keep the 1 minimum and default to the pipeline
+# dimensions. Resolution uses the pass's current uniforms so param-driven
+# viewports track the frame's uniform values.
+func resolve_pass_viewport(spec: Dictionary, width: int, height: int,
+		uniforms: Dictionary) -> Dictionary:
+	var sx = spec.get("x")
+	var sy = spec.get("y")
+	var sw = spec.get("w")
+	var sh = spec.get("h")
+	if _finite_number(sx) and _finite_number(sy) and _finite_number(sw) and _finite_number(sh):
+		return {"x": sx, "y": sy, "w": sw, "h": sh}
+	var wspec = sw if sw != null else spec.get("width")
+	var hspec = sh if sh != null else spec.get("height")
+	return {
+		"x": _resolve_dim(0 if sx == null else sx, width, uniforms, 0),
+		"y": _resolve_dim(0 if sy == null else sy, height, uniforms, 0),
+		"w": width if wspec == null else _resolve_dim(wspec, width, uniforms),
+		"h": height if hspec == null else _resolve_dim(hspec, height, uniforms),
+	}
+
+func _resolved_pass_uniforms(p: Dictionary) -> Dictionary:
+	var pass_u: Dictionary = p.get("uniforms", {})
+	if pass_u.is_empty():
+		return {}
+	var uniform_specs: Dictionary = p.get("uniformSpecs", {})
+	var resolved := {}
+	for k in pass_u:
+		resolved[k] = resolve_uniform_value(pass_u[k], _time, uniform_specs.get(k))
+	return resolved
 
 func allocate_textures(graph: Dictionary) -> void:
 	_clamp_graph_volume_sizes(graph, _max_texture_size_2d)
@@ -2614,16 +2648,64 @@ func execute_pass(p: Dictionary) -> bool:
 			set0_uniforms.append(u)
 	var set0 := rd.uniform_set_create(set0_uniforms, shader, 0)
 
-	# Custom draws preserve the previous attachment contents: point/billboard deposits
-	# accumulate and mesh triangles draw over their preceding background clear pass.
+	var has_viewport: bool = p.get("viewport") is Dictionary
+	var viewport_region := Rect2()
+	var full_region := Rect2(Vector2.ZERO, Vector2(output_size))
+	if has_viewport:
+		var vp := resolve_pass_viewport(p["viewport"], screen.x, screen.y, _resolved_pass_uniforms(p))
+		p["viewportResolved"] = vp
+		viewport_region = Rect2(float(vp["x"]), float(vp["y"]), float(vp["w"]), float(vp["h"]))
+
+	# Custom draws and viewport passes without `clear: true` preserve the
+	# previous attachment contents: point/billboard deposits accumulate, mesh
+	# triangles draw over their preceding background clear pass, and partial
+	# viewport passes leave pixels outside the viewport untouched. When a
+	# viewport pass explicitly sets `clear: true` with a sub-region, clear the
+	# full framebuffer first so Vulkan and Metal both clear outside the region.
+	var clears := PackedColorArray()
+	for _i in n_attach:
+		clears.append(Color(0, 0, 0, 0))
+	var explicit_clear := bool(p.get("clear", false))
+	var empty_viewport := has_viewport and (viewport_region.size.x <= 0.0 or viewport_region.size.y <= 0.0)
+	if has_viewport and explicit_clear and (empty_viewport or viewport_region != full_region):
+		var cdl := rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears)
+		if cdl == -1:
+			var cdlmsg := "draw_list_begin clear failed (-1): " + cache_key
+			push_error(cdlmsg)
+			last_shader_diagnostic = _shader_diag.make({
+				"code": ShaderDiagnostics.DIAGNOSTIC_CODES["DRAW_LIST"],
+				"backend": "renderingdevice",
+				"stage": "draw",
+				"program": cache_key,
+				"detail": cdlmsg,
+			})
+			rd.free_rid(fb)
+			rd.free_rid(set0)
+			if ubo.is_valid():
+				rd.free_rid(ubo)
+			return false
+		rd.draw_list_end()
+	if empty_viewport:
+		rd.free_rid(fb)
+		rd.free_rid(set0)
+		if ubo.is_valid():
+			rd.free_rid(ubo)
+		return true
+
 	var dl: int
 	if is_custom_draw:
 		var draw_flags := RenderingDevice.DRAW_CLEAR_DEPTH if is_mesh else 0
-		dl = rd.draw_list_begin(fb, draw_flags, PackedColorArray(), 1.0)
+		if has_viewport and explicit_clear and viewport_region == full_region:
+			dl = rd.draw_list_begin(
+				fb, draw_flags | RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears, 1.0, 0, viewport_region)
+		else:
+			dl = rd.draw_list_begin(fb, draw_flags, PackedColorArray(), 1.0, 0, viewport_region)
+	elif has_viewport:
+		if explicit_clear and viewport_region == full_region:
+			dl = rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears, 1.0, 0, viewport_region)
+		else:
+			dl = rd.draw_list_begin(fb, 0, PackedColorArray(), 1.0, 0, viewport_region)
 	else:
-		var clears := PackedColorArray()
-		for _i in n_attach:
-			clears.append(Color(0, 0, 0, 0))
 		dl = rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears)
 	if dl == -1:
 		# draw_list_begin returns -1 on failure (validation/format rejection on

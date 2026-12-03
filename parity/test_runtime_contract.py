@@ -1339,6 +1339,54 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ALIAS_SCOPE_TEST: PASS", result.stdout)
 
+    def test_pass_viewport_resolution_and_normalization(self):
+        script = '''
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+            const Registry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Lexer = preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser = preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Orchestrator = preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+            func _init():
+                var backend = Backend.new()
+                var out = {}
+                out["numeric"] = backend.resolve_pass_viewport(
+                        {"x": 1, "y": 2, "w": 3, "h": 4}, 64, 64, {})
+                out["omitted"] = backend.resolve_pass_viewport(
+                        {"width": 20, "height": 16}, 64, 64, {})
+                out["nulls"] = backend.resolve_pass_viewport(
+                        {"x": null, "y": null, "width": 20, "height": 16}, 64, 64, {})
+                out["params"] = backend.resolve_pass_viewport(
+                        {"width": {"param": "volumeSize", "default": 32},
+                         "height": {"param": "volumeSize", "power": 2, "default": 1024}},
+                        64, 64, {"volumeSize": 16})
+                out["origins"] = backend.resolve_pass_viewport(
+                        {"x": "50%", "y": -5}, 64, 64, {})
+                var reg = Registry.new()
+                reg.load_all()
+                reg._register_effect({"namespace": "synth", "func": "vpprobe", "globals": {},
+                        "passes": [{"program": "main", "inputs": {}, "outputs": {"color": "outputTex"},
+                                "viewport": {"width": {"param": "vp", "default": 8},
+                                             "height": {"param": "vp", "default": 8}}}]})
+                var graph = Orchestrator.new(reg).build_graph(
+                        "search synth\\nvpprobe().write(o0)\\nrender(o0)")
+                var p0 = graph["passes"][0]
+                out["orchestrator"] = {"kept": p0.has("viewport"),
+                        "w": p0.get("viewport", {}).get("width", {}).get("default", null)}
+                print("VP_TEST:", JSON.stringify(out))
+                quit(0)
+        '''
+        result = self._run_godot_script(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("VP_TEST:"))
+        out = json.loads(line.removeprefix("VP_TEST:"))
+        self.assertEqual(out["numeric"], {"x": 1, "y": 2, "w": 3, "h": 4})
+        self.assertEqual(out["omitted"], {"x": 0, "y": 0, "w": 20, "h": 16})
+        self.assertEqual(out["nulls"], {"x": 0, "y": 0, "w": 20, "h": 16})
+        self.assertEqual(out["params"], {"x": 0, "y": 0, "w": 16, "h": 256})
+        self.assertEqual(out["origins"], {"x": 32, "y": 0, "w": 64, "h": 64})
+        self.assertEqual(out["orchestrator"], {"kept": True, "w": 8})
+
 
 if __name__ == "__main__":
     unittest.main()
