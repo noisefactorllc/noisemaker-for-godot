@@ -133,6 +133,7 @@ func _init() -> void:
 	rd.free_rid(float_source)
 	rd.free_rid(byte_source)
 	rd.free_rid(half_source)
+	rd.free()
 
 	if sink_ok and metadata_ok and pixels_ok:
 		print("FRAME_EXPORT_TEST: PASS premultiplied=", premultiplied_bytes.slice(16, 20),

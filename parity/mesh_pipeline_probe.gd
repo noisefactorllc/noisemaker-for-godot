@@ -65,6 +65,10 @@ render(o0)
 	var position_id := str(triangle_pass["inputs"]["meshPositions"])
 	var normal_id := str(triangle_pass["inputs"]["meshNormals"])
 	var textures: Dictionary = backend.get("_textures")
+	for injected_id in [position_id, normal_id]:
+		var placeholder: RID = textures.get(injected_id, RID())
+		if placeholder.is_valid():
+			rd.free_rid(placeholder)
 	textures[position_id] = _float_texture(backend, positions)
 	textures[normal_id] = _float_texture(backend, normals)
 	backend.set("_textures", textures)
@@ -88,6 +92,8 @@ render(o0)
 	var cull_ok: bool = abs(right.r - 0.1) < 0.02 and abs(right.g - 0.2) < 0.02 and abs(right.b - 0.3) < 0.02
 	if depth_ok and cull_ok:
 		print("MESH_PIPELINE_TEST: PASS left=", left, " right=", right)
+		backend.close()
+		rd.free()
 		quit(0)
 	else:
 		printerr("MESH_PIPELINE_TEST: FAIL left=", left, " right=", right)

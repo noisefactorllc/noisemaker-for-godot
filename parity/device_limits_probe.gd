@@ -118,4 +118,6 @@ render(o0)
 		return
 	print("DEVICE_LIMITS_TEST: PASS texture_limit=", reported_texture_limit,
 		" probed_color_budget=", probed_color_budget)
+	backend.close()
+	rd.free()
 	quit(0)
