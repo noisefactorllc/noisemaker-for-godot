@@ -163,10 +163,6 @@ var _owned_textures := {}
 # Graph-swap reclamation (reference compiler.js swapGraph -> Pipeline
 # .pruneReplacedResources, upstream 4478591d): texture ids the last-allocated
 # graph owns. The next allocate_textures() frees what that graph leaves behind.
-# The reference also parks accepted records while a candidate rebuilds and
-# hands them back when swapGraph refuses; the port has no swap-refusal path (a
-# failed build never reaches the backend), so only the successful-swap
-# reclamation has a surface here.
 var _active_texture_ids := {}
 
 # Double-buffered "ping-pong" surfaces (reference/04 §6/§8/§10). A `global_<name>`
