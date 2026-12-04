@@ -160,6 +160,14 @@ var _closed := false
 # externally-owned render surface for sink/export submission — see the frame-export
 # probe's "probe" texture) and remains its owner (ownership contract).
 var _owned_textures := {}
+# Graph-swap reclamation (reference compiler.js swapGraph -> Pipeline
+# .pruneReplacedResources, upstream 4478591d): texture ids the last-allocated
+# graph owns. The next allocate_textures() frees what that graph leaves behind.
+# The reference also parks accepted records while a candidate rebuilds and
+# hands them back when swapGraph refuses; the port has no swap-refusal path (a
+# failed build never reaches the backend), so only the successful-swap
+# reclamation has a surface here.
+var _active_texture_ids := {}
 
 # Double-buffered "ping-pong" surfaces (reference/04 §6/§8/§10). A `global_<name>`
 # texId that is BOTH read and written by passes gets a physical read/write texture
@@ -402,6 +410,7 @@ func close(options := {}) -> void:
 	_vbuf = RID()
 	_mip_shader = RID()
 	_owned_textures.clear()
+	_active_texture_ids.clear()
 	sink_manager.close(options)
 
 # Runtime-fed 128-sample audio buffers used by synth/scope and synth/spectrum. Callers may
@@ -793,6 +802,10 @@ func _resolved_pass_uniforms(p: Dictionary) -> Dictionary:
 	return resolved
 
 func allocate_textures(graph: Dictionary) -> void:
+	# Snapshot the previous graph's owned texture ids BEFORE any map is
+	# cleared: after this graph's allocation, everything it leaves behind is
+	# reclaimed (reference swapGraph's pre-swap snapshot, upstream 4478591d).
+	var previous_texture_ids: Dictionary = _active_texture_ids
 	_clamp_graph_volume_sizes(graph, _max_texture_size_2d)
 	_apply_mrt_format_budget(graph, _max_color_bytes_per_sample)
 	_surfaces.clear()
@@ -910,6 +923,107 @@ func allocate_textures(graph: Dictionary) -> void:
 			if t != "none":
 				_ensure_tex(t)
 	_refresh_mip_targets(graph)
+	# The swap's own reclamation (reference swapGraph's success path, upstream
+	# 4478591d): programs no pass renders with go first, then everything the
+	# swapped-out graph owned that this graph does not.
+	_prune_unreferenced_programs(graph)
+	var active_texture_ids := _collect_graph_texture_ids(graph)
+	_prune_replaced_textures(previous_texture_ids, active_texture_ids)
+	_active_texture_ids = active_texture_ids
+
+# Backend texture ids the current graph layout owns: declared texture ids,
+# every pass input/output id (the undeclared-id fallback allocates those too),
+# the render surface and the read/write halves of every double-buffered
+# surface. Pooled members alias ids that are themselves owned ids, so alias
+# targets need no separate collection. (Reference Pipeline
+# .collectGraphTextureIds, upstream 4478591d.)
+func _collect_graph_texture_ids(graph: Dictionary) -> Dictionary:
+	var ids := {}
+	for tex_id in graph.get("textures", {}):
+		ids[str(tex_id)] = true
+	for p in graph.get("passes", []):
+		for k in p.get("outputs", {}):
+			ids[str(p["outputs"][k])] = true
+		for k in p.get("inputs", {}):
+			var t := str(p["inputs"][k])
+			if t != "none":
+				ids[t] = true
+	var rs = graph.get("renderSurface", null)
+	if rs != null:
+		ids["global_" + str(rs)] = true
+	for bare in _surfaces:
+		ids[str(_surfaces[bare]["read"])] = true
+		ids[str(_surfaces[bare]["write"])] = true
+	return ids
+
+# Reclaim GPU resources the previous graph owned and the current one does not.
+# Only ids in previous_texture_ids are candidates, and a texture whose RID is
+# shared with a live id (pooled-alias leftovers from the previous plan) drops
+# its map entry instead of the shared storage. Runtime-managed textures — the
+# depth texture, the black texture, mip scratch — are keyed outside this set
+# and are never touched, and the default mesh fixtures survive a swap like the
+# reference's mesh surfaces do. (Reference Pipeline.pruneReplacedResources,
+# upstream 4478591d.)
+func _prune_replaced_textures(previous_texture_ids: Dictionary, active: Dictionary) -> void:
+	if previous_texture_ids.is_empty():
+		return
+	var active_rids := {}
+	for tex_id in active:
+		var rid: RID = _textures.get(str(tex_id), RID())
+		if rid.is_valid():
+			active_rids[rid] = true
+	var freed := {}
+	for tex_id in previous_texture_ids:
+		if active.has(tex_id) or not _textures.has(tex_id):
+			continue
+		var base_id: String = str(tex_id).get_slice("_chain_", 0)
+		if base_id == "global_mesh0_positions" or base_id == "global_mesh0_normals":
+			continue
+		var rid: RID = _textures[tex_id]
+		if not rid.is_valid() or active_rids.has(rid) or freed.has(rid):
+			# A live, foreign or already-released shared record: drop only
+			# this id's alias entry.
+			_textures.erase(tex_id)
+			continue
+		freed[rid] = true
+		_free_owned(rid)
+		_textures.erase(tex_id)
+
+# Cache key a pass's compiled program uses; execute_pass derives the same key
+# before _get_shader, so pruning references exactly what execution caches.
+func _pass_cache_key(p: Dictionary) -> String:
+	if str(p.get("passType", "effect")) == "blit":
+		return "blit"
+	var ns := str(p.get("namespace"))
+	var fn := str(p.get("func"))
+	var prog := str(p.get("progName", fn))
+	return ns + "/" + fn + "/" + prog + _defines_key(p.get("defines", {}))
+
+# Release compiled programs no pass of `graph` renders with. The __mip
+# resample shader is a fixed runtime global and survives graph swaps. (Reference
+# Pipeline.pruneUnreferencedPrograms + backend releaseProgram, upstream
+# 4478591d; the reference's scene_ runtime programs have no port counterpart.)
+func _prune_unreferenced_programs(graph: Dictionary) -> void:
+	var referenced := {}
+	for p in graph.get("passes", []):
+		referenced[_pass_cache_key(p)] = true
+	for key in _shaders.keys():
+		if referenced.has(key) or key == "__mip":
+			continue
+		# Dependency order (see close()): the program's render pipelines share
+		# the shader's cache key prefix and die before their shader, which
+		# releaseProgram destroys together with the program's shader modules.
+		var prefix: String = str(key) + ":"
+		for pkey in _pipelines.keys():
+			if str(pkey).begins_with(prefix):
+				var pipeline: RID = _pipelines[pkey]
+				_pipelines.erase(pkey)
+				if pipeline.is_valid():
+					rd.free_rid(pipeline)
+		var shader: RID = _shaders[key]
+		_shaders.erase(key)
+		if shader.is_valid():
+			rd.free_rid(shader)
 
 # ---- Texture pooling (reference pipeline.js) ----
 
@@ -2495,11 +2609,10 @@ func execute_pass(p: Dictionary) -> bool:
 	var ptype := str(p.get("passType", "effect"))
 	var draw_mode := str(p.get("drawMode", ""))
 	var is_custom_draw := draw_mode == "points" or draw_mode == "billboards" or draw_mode == "triangles"
-	var cache_key := ""
+	var cache_key := _pass_cache_key(p)
 	var frag_src := ""
 	var vert_src := FULLSCREEN_VS
 	if ptype == "blit":
-		cache_key = "blit"
 		frag_src = BLIT_FS
 	else:
 		var ns := str(p.get("namespace"))
@@ -2518,7 +2631,6 @@ func execute_pass(p: Dictionary) -> bool:
 		# own Params block in the .glsl; injecting one too would duplicate it.
 		if not _has_layout(def, p):
 			inject += _synth_header(_synth_layout(ns, fn, def.get("globals", {})))
-		cache_key = ns + "/" + fn + "/" + prog + _defines_key(defs)
 		frag_src = _inject_after_version(raw_frag, inject)
 		# Agent deposit passes carry a custom vertex stage (gl_VertexIndex scatter); the
 		# same UBO/defines are injected into it so the VS can read params + sample state.
