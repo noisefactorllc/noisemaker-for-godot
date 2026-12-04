@@ -39,6 +39,23 @@ func _init() -> void:
 	if adjust_graph.get("passes", []).is_empty() or feedback_graph.get("passes", []).is_empty():
 		_fail("graph build failed")
 		return
+	var mip_graph: Dictionary = adjust_graph.duplicate(true)
+	var mip_textures: Dictionary = mip_graph.get("textures", {})
+	var mip_target := ""
+	for pass_spec in mip_graph.get("passes", []):
+		for tex_id in pass_spec.get("outputs", {}).values():
+			if mip_textures.has(tex_id):
+				mip_target = str(tex_id)
+				break
+		if not mip_target.is_empty():
+			break
+	if mip_target.is_empty():
+		_fail("mip graph has no declared pass output")
+		return
+	var mip_spec: Dictionary = mip_textures[mip_target]
+	mip_spec["mipmaps"] = true
+	mip_textures[mip_target] = mip_spec
+	mip_graph["textures"] = mip_textures
 
 	for cycle in CYCLES:
 		var rd := RenderingServer.create_local_rendering_device()
@@ -55,6 +72,20 @@ func _init() -> void:
 			counts.append(int(backend.tracked_handle_count()))
 		if counts[0] != counts[1] or counts[2] != counts[3] or counts[0] != counts[2]:
 			_fail("retained handle count not flat across repeated renders and a resize: " + str(counts))
+			return
+		backend.render(mip_graph, 0.25)
+		var mip_shader: RID = backend.get("_mip_shader")
+		var shader_cache: Dictionary = backend.get("_shaders")
+		if not mip_shader.is_valid() or shader_cache.get("__mip", RID()) != mip_shader:
+			_fail("mip graph did not exercise the cached resample shader (cycle %d)" % cycle)
+			return
+		var with_alias := int(backend.tracked_handle_count())
+		backend.set("_mip_shader", RID())
+		var without_alias := int(backend.tracked_handle_count())
+		backend.set("_mip_shader", mip_shader)
+		if with_alias != without_alias:
+			_fail("mip shader counted twice (cycle %d): %d vs %d" % [
+				cycle, with_alias, without_alias])
 			return
 
 		# Consumer-owned texture injection (the frame-export probe's "probe"
