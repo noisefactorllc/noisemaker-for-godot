@@ -566,8 +566,11 @@ mint_case () {
       if ! mint_once; then
         sleep 2
         if ! mint_once; then
-          if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
-            tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
+          sleep 5
+          if ! mint_once; then
+            if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
+              tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
+            fi
           fi
         fi
       fi

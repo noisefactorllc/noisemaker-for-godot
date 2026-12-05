@@ -702,10 +702,10 @@ class ParitySummaryWindowedMintJobsTests(unittest.TestCase):
         src = SCRIPT.read_text()
         self.assertIn("0|false) mint_jobs=1 ;;", src)
 
-    def test_a_failed_windowed_boot_retries_once_before_skipping(self):
+    def test_a_failed_windowed_boot_retries_twice_before_skipping(self):
         src = SCRIPT.read_text()
         self.assertIn("if ! mint_once; then", src)
-        self.assertEqual(src.count("mint_once"), 3)
+        self.assertEqual(src.count("mint_once"), 4)
 
 
 class ParitySummaryScriptContractTests(unittest.TestCase):

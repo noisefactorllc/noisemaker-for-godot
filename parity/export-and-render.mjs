@@ -208,7 +208,9 @@ playwright.chromium.launch = async function (launchOptions) {
     get (target, prop, receiver) {
       if (prop === 'newContext') {
         return async (...args) => {
-          const context = await target.newContext(...args)
+          const options = { ...(args[0] || {}) }
+          options.permissions = [...new Set([...(options.permissions || []), 'midi'])]
+          const context = await target.newContext(options, ...args.slice(1))
           await serveCached(context)
           return context
         }
