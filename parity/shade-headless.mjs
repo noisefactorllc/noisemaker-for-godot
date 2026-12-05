@@ -34,13 +34,19 @@ export function resolveShadeHeadless (env = process.env, platform = process.plat
 // reports SwiftShader means the host has no usable GPU: the mint must fail
 // named instead of writing a SwiftShader golden. A headless-shell mint is
 // the documented software path on display-less hosts and never trips this
-// guard. Accepts undefined when the probe could not read a renderer string:
-// with no renderer evidence there is nothing to judge, and the render itself
-// fails later on a pipeline without a working GL backend.
+// guard. A windowed mint requires renderer evidence: without a renderer
+// string there is no proof of GPU provenance, so it fails named too.
 export function swiftShaderViolation (headlessValue, rendererString) {
   const mode = normalizeShadeHeadless(headlessValue ?? SHADE_HEADLESS_SHELL)
   if (mode === SHADE_HEADLESS_SHELL) return null
-  if (!/swiftshader/i.test(String(rendererString ?? ''))) return null
+  const renderer = String(rendererString ?? '').trim()
+  if (!renderer) {
+    return 'the golden browser reported no WebGL2 renderer; a windowed mint must ' +
+      'prove it renders on the GPU (parity/README.md). Repair the host GPU or ' +
+      'driver, or set SHADE_HEADLESS=1 explicitly to mint on the software ' +
+      'rasterizer.'
+  }
+  if (!/swiftshader/i.test(renderer)) return null
   return 'the golden browser reports SwiftShader; a windowed mint must render on the ' +
     'GPU (parity/README.md). Repair the host GPU or driver, or set SHADE_HEADLESS=1 ' +
     'explicitly to mint on the software rasterizer.'

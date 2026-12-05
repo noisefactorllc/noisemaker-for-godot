@@ -1167,10 +1167,11 @@ class ShadeHeadlessContractTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "null")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_windowed_mint_without_renderer_evidence_is_not_judged(self):
-        result = self._violation("0", None)
-        self.assertEqual(result.stdout.strip(), "null")
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_windowed_mint_without_renderer_evidence_fails_named(self):
+        for renderer in (None, "", "   "):
+            result = self._violation("0", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no WebGL2 renderer", result.stdout, repr(renderer))
 
     def test_mint_wires_the_default_and_enforces_the_guard_before_any_golden(self):
         source = (REPO / "parity" / "export-and-render.mjs").read_text()
