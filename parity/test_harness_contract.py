@@ -1190,6 +1190,14 @@ class ShadeHeadlessContractTests(unittest.TestCase):
         source = (REPO / "parity" / "export-and-render.mjs").read_text()
         self.assertIn("[parity] golden renderer:", source)
 
+    def test_windowed_linux_mint_matches_the_candidates_vulkan_backend(self):
+        source = (REPO / "parity" / "export-and-render.mjs").read_text()
+        self.assertIn("'--use-angle=vulkan'", source)
+        self.assertLess(
+            source.index("'--use-angle=vulkan'"),
+            source.index("browser = await chromiumLaunch(merged)"),
+        )
+
 
 class AddonNoticeTests(unittest.TestCase):
     """The addon folder is the documented install unit, so it carries its own notices."""

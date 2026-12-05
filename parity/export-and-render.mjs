@@ -43,7 +43,12 @@ import { homedir } from 'node:os'
 import { dirname, resolve, basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resetReferenceState } from './reference_reset.mjs'
-import { resolveShadeHeadless, swiftShaderViolation } from './shade-headless.mjs'
+import {
+  SHADE_WINDOWED,
+  normalizeShadeHeadless,
+  resolveShadeHeadless,
+  swiftShaderViolation,
+} from './shade-headless.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // Reference (golden) engine path comes from NM_REFERENCE_ROOT. Set
@@ -129,6 +134,17 @@ playwright.chromium.launch = async function (launchOptions) {
   const merged = { ...launchOptions }
   const args = Array.isArray(merged.args) ? [...merged.args] : []
   if (!args.includes('--no-sandbox')) args.push('--no-sandbox')
+  // A windowed Linux mint renders WebGL2 through ANGLE Vulkan, not Chrome's
+  // default Linux ANGLE OpenGL backend: the parity candidate (Godot) renders
+  // through Vulkan on Linux, and the comparison must not pay for rounding
+  // differences between two different GPU API families. This mirrors the
+  // qualified macOS host, where the browser's ANGLE Metal golden meets a
+  // Godot Metal candidate. The headless shell keeps its documented software
+  // path on display-less hosts.
+  if (process.platform === 'linux' &&
+      normalizeShadeHeadless(process.env.SHADE_HEADLESS) === SHADE_WINDOWED) {
+    args.push('--use-angle=vulkan')
+  }
   merged.args = args
   // The launching playwright resolves its browser build per registry path; a
   // missing build surfaces only as the process exiting 126 with an ENOENT

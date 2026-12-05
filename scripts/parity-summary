@@ -559,10 +559,23 @@ mint_case () {
       # A stalled browser mint would otherwise burn the engine command's
       # whole deadline silently; bound it (see bound_ms above) so the stall
       # exits as a named failure early, in time for the mint phase.
-      if ! bound_ms 90000 node "$ROOT/parity/export-and-render.mjs" "$prog" "$ROOT/parity/out" \
-          "${mint_args[@]}" > "$ROOT/parity/out/$case.mint.log" 2>&1; then
-        if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
-          tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
+      mint_once () {
+        bound_ms 90000 node "$ROOT/parity/export-and-render.mjs" "$prog" \
+          "$ROOT/parity/out" "${mint_args[@]}" > "$ROOT/parity/out/$case.mint.log" 2>&1
+      }
+      if ! mint_once; then
+        # A windowed browser boot stalls sporadically even with nothing else
+        # running (observed roughly one boot in six on a GPU host, watchdog
+        # with an empty console, while an immediate relaunch boots in
+        # seconds). The previous browser is gone by then, so one retry sees
+        # a clean process table. Two consecutive failures still fail the
+        # case named; a mint that renders a wrong golden is caught by the
+        # comparator, not by this retry.
+        sleep 2
+        if ! mint_once; then
+          if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
+            tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
+          fi
         fi
       fi
     fi
@@ -692,24 +705,14 @@ run_case () {
   done
 }
 
-# Phase 1: mints overlap (bounded), each captured in its own log.
-mint_jobs="${NM_CASE_JOBS:-8}"
-mint_pids=()
-for case in "${CASES[@]}"; do
-  mint_case "$case" > "$ROOT/parity/out/$case.mintphase.log" 2>&1 &
-  mint_pids+=($!)
-  if [ "${#mint_pids[@]}" -ge "$mint_jobs" ]; then
-    if ! wait -n 2>/dev/null; then wait; mint_pids=(); else
-      mint_pids=("${mint_pids[@]:1}")
-    fi
-  fi
-done
-wait
-
-# The comparator's python environment must be ready before the first render:
-# it provisioned in the background (overlapping the reference provisioning
-# and the mints), so wait on its sentinel — earlier reaps can invalidate the
-# pid — and fail named, not silently, if it failed or ran out of time.
+# The comparator's python environment must be ready before the first render,
+# and it must also be finished before a windowed mint phase starts: the
+# provisioning spawns its own process tree, and together with a browser it
+# grazes the container's process ceiling, which stalls the first windowed
+# boots (a whole early cluster of mints watchdogged with empty consoles
+# while provisioning ran). Wait on the sentinel here — earlier reaps can
+# invalidate the pid — and fail named, not silently, if it failed or ran
+# out of time.
 if [ -n "$COMPARE_PY_PID" ]; then
   i=0
   while [ ! -f "${COMPARE_PY_DONE:-/nonexistent}" ] \
@@ -722,6 +725,31 @@ if [ -n "$COMPARE_PY_PID" ]; then
     exit 124
   fi
 fi
+
+# Phase 1: mints overlap (bounded), each captured in its own log.
+# A windowed mint opens a real browser window, and each browser instance
+# costs on the order of a hundred pids/threads. Containers cap the process
+# count (a 256-pid cgroup is common), so concurrent windowed mints crash the
+# browser (launch EAGAIN, Target crashed, SIGABRT) once two waves overlap:
+# observed at 8-way and 4-way, with 2-way already grazing the cap. Mints
+# that must open a window therefore run one at a time; the headless shell
+# keeps the caller's job count.
+mint_jobs="${NM_CASE_JOBS:-8}"
+case "${SHADE_HEADLESS:-1}" in
+  0|false) mint_jobs=1 ;;
+  *) : ;;
+esac
+mint_pids=()
+for case in "${CASES[@]}"; do
+  mint_case "$case" > "$ROOT/parity/out/$case.mintphase.log" 2>&1 &
+  mint_pids+=($!)
+  if [ "${#mint_pids[@]}" -ge "$mint_jobs" ]; then
+    if ! wait -n 2>/dev/null; then wait; mint_pids=(); else
+      mint_pids=("${mint_pids[@]:1}")
+    fi
+  fi
+done
+wait
 
 # One cold engine launch pays the engine's startup and import cost. The
 # native profile's three required cases each paid it again, and on a slow
