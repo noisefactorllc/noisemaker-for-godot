@@ -43,6 +43,7 @@ import { homedir } from 'node:os'
 import { dirname, resolve, basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resetReferenceState } from './reference_reset.mjs'
+import { resolveShadeHeadless, swiftShaderViolation } from './shade-headless.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // Reference (golden) engine path comes from NM_REFERENCE_ROOT. Set
@@ -371,7 +372,12 @@ async function main () {
   process.env.SHADE_VIEWER_PATH = VIEWER_PATH
   process.env.SHADE_EFFECTS_DIR = EFFECTS_DIR
   process.env.SHADE_GLOBALS_PREFIX = GLOBALS_PREFIX
-  process.env.SHADE_HEADLESS = process.env.SHADE_HEADLESS ?? '1'
+  // The browser build the install step fetched must match the launch mode the
+  // mint resolves here, so scripts/parity-summary applies the same default
+  // (parity/shade-headless.mjs is the shared contract): windowed wherever a
+  // window server exists, headless shell elsewhere. An explicit
+  // SHADE_HEADLESS still wins.
+  process.env.SHADE_HEADLESS = process.env.SHADE_HEADLESS ?? resolveShadeHeadless()
 
   const harness = await import(pathToFileURL(HARNESS).href)
   const { BrowserSession } = harness
@@ -486,6 +492,31 @@ async function main () {
       }
       return window.__nmStableCount >= 1
     }, baselineId, { timeout: STATUS_TIMEOUT })
+
+    // Provenance check, not an assumption: a windowed browser on a GPU-less
+    // host (or a launch that ignored the windowed request) still renders
+    // WebGL2 through SwiftShader, and a SwiftShader golden invalidates the
+    // comparison (parity/README.md). Probe the pipeline's own GL context and
+    // fail the mint named instead of writing a software golden; a headless
+    // shell mint is the documented software path on display-less hosts and
+    // keeps its behavior. The probe runs before every capture path, so no
+    // single-frame or timed golden is ever written from an unproven context.
+    const glInfo = await page.evaluate(() => {
+      const gl = window.__noisemakerRenderingPipeline?.backend?.gl ||
+        document.createElement('canvas').getContext('webgl2')
+      if (!gl) return null
+      const ext = gl.getExtension('WEBGL_debug_renderer_info')
+      const param = (name) => {
+        try { return String(gl.getParameter(name) ?? '') } catch { return '' }
+      }
+      return {
+        vendor: ext ? param(ext.UNMASKED_VENDOR_WEBGL) : param(gl.VENDOR),
+        renderer: ext ? param(ext.UNMASKED_RENDERER_WEBGL) : param(gl.RENDERER),
+      }
+    })
+    nout(`[parity] golden renderer: ${glInfo ? `${glInfo.vendor} / ${glInfo.renderer}` : 'unknown'} (SHADE_HEADLESS=${process.env.SHADE_HEADLESS})\n`)
+    const swiftViolation = swiftShaderViolation(process.env.SHADE_HEADLESS, glInfo?.renderer)
+    if (swiftViolation) throw new Error(swiftViolation)
 
     // PAUSE FIRST so the demo's requestAnimationFrame loop stops re-syncing the
     // canvas to its (small, letterboxed) layout size — that auto-resize is what

@@ -335,6 +335,32 @@ if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   diag "[REFERENCE] using $NM_REFERENCE_ROOT"
 fi
 
+# The mint must run on the GPU wherever a window can open (parity/README.md,
+# "Mint goldens on the GPU"): the headless shell renders WebGL2 with
+# SwiftShader, and SwiftShader goldens push isolated rounding differences
+# across whole images. Resolve the default here, before the browser install,
+# so the installed build matches the launch mode the mint itself resolves
+# (the same rule lives in parity/shade-headless.mjs): windowed where a window
+# server exists (macOS and Windows sessions always have one; Linux needs
+# DISPLAY or WAYLAND_DISPLAY), headless shell elsewhere. An explicit
+# SHADE_HEADLESS still wins.
+resolve_shade_headless_default () {
+  if [ -n "${SHADE_HEADLESS:-}" ]; then return 0; fi
+  case "$(uname -s)" in
+    Darwin*|Windows*|MINGW*|CYGWIN*) SHADE_HEADLESS=0 ;;
+    Linux)
+      if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        SHADE_HEADLESS=0
+      else
+        SHADE_HEADLESS=1
+      fi
+      ;;
+    *) SHADE_HEADLESS=1 ;;
+  esac
+  export SHADE_HEADLESS
+}
+resolve_shade_headless_default
+
 # The minting harness launches Chromium through playwright. A prepared
 # reference checkout can carry the playwright module without the browser
 # binaries launch needs, and a fresh clone never has them, so ensure the

@@ -619,6 +619,84 @@ exit 0
         return cleanup
 
 
+class ParitySummaryShadeHeadlessTests(unittest.TestCase):
+    """The entrypoint must resolve the mint's SHADE_HEADLESS default.
+
+    The mint resolves windowed wherever a window server exists (the headless
+    shell renders WebGL2 with SwiftShader, and a SwiftShader golden is not a
+    GPU golden). scripts/parity-summary installs the browser build BEFORE the
+    mint runs, so it must apply the same default first: an --only-shell
+    install would leave a windowed mint without the full build it needs.
+    """
+
+    @staticmethod
+    def _function_source():
+        src = SCRIPT.read_text()
+        i = src.index("resolve_shade_headless_default ()")
+        j = src.index("\n}", i)
+        return src[i:j + 2]
+
+    def _resolved(self, env, uname="Linux"):
+        stub = Path(self.tmpdir()) / "stubbin"
+        stub.mkdir(exist_ok=True)
+        (stub / "uname").write_text(f'#!/bin/sh\nprintf "%s\\n" "{uname}"\n')
+        (stub / "uname").chmod(0o755)
+        env = {**env, "PATH": str(stub) + os.pathsep + env.get("PATH", os.environ["PATH"])}
+        script = (self._function_source()
+                  + "\nresolve_shade_headless_default\n"
+                  + 'echo "${SHADE_HEADLESS:-UNSET}"\n')
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                              env=env)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def tmpdir(self):
+        return self.tmp.name
+
+    def _clean_env(self):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SHADE_HEADLESS")}
+        return env
+
+    def test_linux_without_a_window_session_defaults_to_the_headless_shell(self):
+        result = self._resolved(self._clean_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "1")
+
+    def test_linux_with_a_window_session_defaults_windowed(self):
+        for display in ("DISPLAY", "WAYLAND_DISPLAY"):
+            env = self._clean_env()
+            env[display] = ":99" if display == "DISPLAY" else "wayland-0"
+            result = self._resolved(env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "0", display)
+
+    def test_darwin_and_windows_defaults_windowed(self):
+        for uname in ("Darwin", "MINGW64_NT-10.0-19045"):
+            result = self._resolved(self._clean_env(), uname=uname)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "0", uname)
+
+    def test_explicit_value_always_wins(self):
+        env = self._clean_env()
+        env["DISPLAY"] = ":99"
+        env["SHADE_HEADLESS"] = "1"
+        self.assertEqual(self._resolved(env).stdout.strip(), "1")
+        env = self._clean_env()
+        env["SHADE_HEADLESS"] = "0"
+        self.assertEqual(self._resolved(env).stdout.strip(), "0")
+
+    def test_resolution_happens_before_the_browser_install(self):
+        src = SCRIPT.read_text()
+        self.assertLess(src.index("resolve_shade_headless_default\n"),
+                        src.index("install chromium $shell_flag"))
+
+    def test_resolved_value_is_exported_to_the_mint(self):
+        self.assertIn("export SHADE_HEADLESS", self._function_source())
+
+
 class ParitySummaryScriptContractTests(unittest.TestCase):
     """Static contract checks on the entrypoint itself."""
 

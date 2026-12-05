@@ -1096,6 +1096,101 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
         self.assertIn("0/3 pass", result.stdout)
 
 
+class ShadeHeadlessContractTests(unittest.TestCase):
+    """The golden mint's launch-mode default and its SwiftShader guard.
+
+    The headless shell renders WebGL2 with SwiftShader, and a SwiftShader
+    golden invalidates the comparison (parity/README.md, "Mint goldens on the
+    GPU"). The mint and scripts/parity-summary must resolve the same
+    SHADE_HEADLESS default, and a windowed mint that still reports SwiftShader
+    must fail instead of writing a software golden.
+    """
+
+    MODULE = (REPO / "parity" / "shade-headless.mjs").as_uri()
+
+    def _run_node(self, script):
+        return subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True, text=True,
+        )
+
+    def _resolve(self, env, platform):
+        return self._run_node(
+            f"import {{ resolveShadeHeadless }} from {json.dumps(self.MODULE)}\n"
+            f"console.log(resolveShadeHeadless({json.dumps(env)}, {json.dumps(platform)}))\n"
+        )
+
+    def test_linux_defaults_windowed_only_with_a_window_server(self):
+        self.assertEqual(self._resolve({"DISPLAY": ":99"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(
+            self._resolve({"WAYLAND_DISPLAY": "wayland-0"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(self._resolve({}, "Linux").stdout.strip(), "1")
+
+    def test_macos_and_windows_default_windowed(self):
+        self.assertEqual(self._resolve({}, "darwin").stdout.strip(), "0")
+        self.assertEqual(self._resolve({}, "win32").stdout.strip(), "0")
+
+    def test_explicit_value_always_wins(self):
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "1", "DISPLAY": ":99"}, "Linux").stdout.strip(),
+            "1")
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "0"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "false"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "true"}, "Linux").stdout.strip(), "1")
+        # An empty value is not a decision: the context default applies.
+        self.assertEqual(self._resolve({"SHADE_HEADLESS": ""}, "Linux").stdout.strip(), "1")
+
+    def _violation(self, headless, renderer):
+        return self._run_node(
+            "import { swiftShaderViolation } from " + json.dumps(self.MODULE) + "\n"
+            f"console.log(swiftShaderViolation({json.dumps(headless)}, {json.dumps(renderer)}))\n"
+        )
+
+    def test_windowed_swiftshader_mint_fails_named(self):
+        result = self._violation("0", "ANGLE (Google, SwiftShader, OpenGL 4.1.0)")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SwiftShader", result.stdout)
+        self.assertIn("SHADE_HEADLESS=1", result.stdout)
+
+    def test_headless_shell_swiftshader_mint_is_the_documented_software_path(self):
+        for headless in ("1", "true", None):
+            result = self._violation(headless, "ANGLE (Google, SwiftShader)")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "null", headless)
+
+    def test_windowed_gpu_renderer_passes(self):
+        result = self._violation(
+            "0", "ANGLE (NVIDIA, NVIDIA RTX 4000 Ada Generation Direct3D11 vs_5_0)")
+        self.assertEqual(result.stdout.strip(), "null")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_windowed_mint_without_renderer_evidence_is_not_judged(self):
+        result = self._violation("0", None)
+        self.assertEqual(result.stdout.strip(), "null")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mint_wires_the_default_and_enforces_the_guard_before_any_golden(self):
+        source = (REPO / "parity" / "export-and-render.mjs").read_text()
+        self.assertIn(
+            "process.env.SHADE_HEADLESS = process.env.SHADE_HEADLESS ?? resolveShadeHeadless()",
+            source)
+        self.assertIn("swiftShaderViolation(process.env.SHADE_HEADLESS", source)
+        guard = source.index("swiftShaderViolation(")
+        # Every capture path writes its golden after the guard: the single
+        # frame, the timed samples, and the external overlays (which only
+        # mirror pipeline textures, but still must not precede the check).
+        self.assertLess(guard, source.index("writeFileSync(sp, buf)"))
+        self.assertLess(guard, source.index("writeFileSync(pngPath"))
+        self.assertLess(guard, source.index("page.evaluate(resetReferenceState"))
+
+    def test_mint_reports_the_probed_renderer_for_evidence(self):
+        source = (REPO / "parity" / "export-and-render.mjs").read_text()
+        self.assertIn("[parity] golden renderer:", source)
+
+
 class AddonNoticeTests(unittest.TestCase):
     """The addon folder is the documented install unit, so it carries its own notices."""
 
