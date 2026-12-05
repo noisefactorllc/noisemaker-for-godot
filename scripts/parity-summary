@@ -564,13 +564,6 @@ mint_case () {
           "$ROOT/parity/out" "${mint_args[@]}" > "$ROOT/parity/out/$case.mint.log" 2>&1
       }
       if ! mint_once; then
-        # A windowed browser boot stalls sporadically even with nothing else
-        # running (observed roughly one boot in six on a GPU host, watchdog
-        # with an empty console, while an immediate relaunch boots in
-        # seconds). The previous browser is gone by then, so one retry sees
-        # a clean process table. Two consecutive failures still fail the
-        # case named; a mint that renders a wrong golden is caught by the
-        # comparator, not by this retry.
         sleep 2
         if ! mint_once; then
           if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
@@ -705,14 +698,6 @@ run_case () {
   done
 }
 
-# The comparator's python environment must be ready before the first render,
-# and it must also be finished before a windowed mint phase starts: the
-# provisioning spawns its own process tree, and together with a browser it
-# grazes the container's process ceiling, which stalls the first windowed
-# boots (a whole early cluster of mints watchdogged with empty consoles
-# while provisioning ran). Wait on the sentinel here — earlier reaps can
-# invalidate the pid — and fail named, not silently, if it failed or ran
-# out of time.
 if [ -n "$COMPARE_PY_PID" ]; then
   i=0
   while [ ! -f "${COMPARE_PY_DONE:-/nonexistent}" ] \
@@ -727,13 +712,6 @@ if [ -n "$COMPARE_PY_PID" ]; then
 fi
 
 # Phase 1: mints overlap (bounded), each captured in its own log.
-# A windowed mint opens a real browser window, and each browser instance
-# costs on the order of a hundred pids/threads. Containers cap the process
-# count (a 256-pid cgroup is common), so concurrent windowed mints crash the
-# browser (launch EAGAIN, Target crashed, SIGABRT) once two waves overlap:
-# observed at 8-way and 4-way, with 2-way already grazing the cap. Mints
-# that must open a window therefore run one at a time; the headless shell
-# keeps the caller's job count.
 mint_jobs="${NM_CASE_JOBS:-8}"
 case "${SHADE_HEADLESS:-1}" in
   0|false) mint_jobs=1 ;;

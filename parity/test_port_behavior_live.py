@@ -16,6 +16,39 @@ except ImportError:  # direct discovery (unittest discover -s parity)
 
 REPO = Path(__file__).resolve().parents[1]
 GODOT = Path(os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/Godot"))
+REFERENCE_REPO_URL = "https://github.com/noisefactorllc/noisemaker"
+REFERENCE_PIN_RE = re.compile(r"^  PIN=([0-9a-f]{40})$", re.MULTILINE)
+
+
+def _clean_reference_at(path, pin):
+    if not (path / ".git").is_dir():
+        return False
+    head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                          capture_output=True, text=True)
+    status = subprocess.run(["git", "-C", str(path), "status", "--porcelain"],
+                            capture_output=True, text=True)
+    return (head.returncode == 0 and head.stdout.strip() == pin
+            and status.returncode == 0 and not status.stdout.strip())
+
+
+def _pinned_reference_root():
+    root = os.environ.get("NM_REFERENCE_ROOT")
+    if root:
+        return root
+    match = REFERENCE_PIN_RE.search((REPO / "scripts" / "parity-summary").read_text())
+    pin = match.group(1)
+    cache = Path(os.environ.get("TMPDIR", "/tmp")) / "noisemaker-reference"
+    if _clean_reference_at(cache, pin):
+        return str(cache)
+    fallback = Path(tempfile.mkdtemp(prefix="nm-iso-reference-")) / "noisemaker-reference"
+    subprocess.run(["git", "init", "-q", str(fallback)], check=True)
+    subprocess.run(["git", "-C", str(fallback), "remote", "add", "origin",
+                    REFERENCE_REPO_URL], check=True)
+    subprocess.run(["git", "-C", str(fallback), "fetch", "-q", "--depth", "1",
+                    "origin", pin], check=True)
+    subprocess.run(["git", "-C", str(fallback), "checkout", "-q", "--detach", pin],
+                   check=True)
+    return str(fallback)
 RENDERER = "res://addons/noisemaker/tools/render_graph.gd"
 GRID_ASPECT_PROBE = REPO / "parity" / "grid_aspect_probe.gd"
 EDGE_FACE_PROBE = REPO / "parity" / "edge_face_probe.gd"
@@ -246,6 +279,8 @@ class IsoRayProbeTests(unittest.TestCase):
 
     def test_isosurface_trace_matches_the_pinned_reference(self):
         self.assertTrue((REPO / LANDSCAPE_SHADER).is_file())
+        env = dict(os.environ)
+        env["NM_REFERENCE_ROOT"] = _pinned_reference_root()
         result = run_windowed(
             [
                 str(GODOT),
@@ -253,7 +288,7 @@ class IsoRayProbeTests(unittest.TestCase):
                 "--script", str(ISO_RAY_PROBE),
                 "--position", "5000,5000",
             ],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, timeout=120, env=env,
         )
         log = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, log)

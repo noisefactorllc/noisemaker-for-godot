@@ -698,15 +698,6 @@ class ParitySummaryShadeHeadlessTests(unittest.TestCase):
 
 
 class ParitySummaryWindowedMintJobsTests(unittest.TestCase):
-    """Windowed mints run one at a time.
-
-    Each browser instance costs on the order of a hundred pids/threads, and
-    containers cap the process count: concurrent windowed mints crash the
-    browser (launch EAGAIN, Target crashed, SIGABRT) at 8-way and 4-way, and
-    even 2-way grazes the ceiling once the gate's own process tree is
-    counted. The headless shell keeps the caller's job count.
-    """
-
     def test_windowed_mints_run_one_at_a_time(self):
         src = SCRIPT.read_text()
         self.assertIn("0|false) mint_jobs=1 ;;", src)
