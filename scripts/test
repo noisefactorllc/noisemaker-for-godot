@@ -166,9 +166,10 @@ check_classification() {
 }
 
 # Run unittest names; fail on any failure, error, skip, expected failure,
-# unexpected success, or an empty run.
+# unexpected success, or an empty run. UNITTEST_PYTHON names another
+# interpreter for one group; python3 on PATH is the default.
 run_unittest() {
-	python3 -c '
+	"${UNITTEST_PYTHON:-python3}" -c '
 import sys
 import unittest
 
@@ -315,7 +316,19 @@ run_godot_windowed() {
 	require_python
 	[[ -n "${GODOT:-}" ]] || fail "--godot-windowed needs GODOT=<path to a Godot 4.7 binary>"
 	[[ -x "$GODOT" ]] || fail "GODOT is not an executable file: $GODOT"
-	echo "== Godot windowed suites"
+	# The windowed suites read images with numpy and pillow
+	# (parity/test_tiled_render.py). parity/README.md keeps those in
+	# parity/.venv, not in the system python3, so resolve the interpreter the
+	# way the comparator does: parity/.venv, else a python3 that imports both,
+	# else a provisioned parity/.venv. Then this mode needs no extra
+	# environment.
+	local PY=""
+	# shellcheck source=../parity/ensure_compare_python.sh
+	source "$ROOT/parity/ensure_compare_python.sh" "$ROOT" \
+		|| fail "the windowed suites need numpy and pillow, and parity/ensure_compare_python.sh could not provide them (see parity/out/venv-provision.log)"
+	"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+		|| fail "the windowed suites' interpreter must be Python 3.11 or newer (found $("$PY" --version 2>&1) at $PY)"
+	echo "== Godot windowed suites (python: $PY)"
 	local godot_windowed=()
 	while IFS= read -r line; do godot_windowed+=("$line"); done < <(select_suites "${GODOT_WINDOWED[@]}" | shard_select)
 	clear_shard_env
@@ -323,7 +336,7 @@ run_godot_windowed() {
 		echo "== Godot windowed suites: this shard has no suites to run"
 		exit 0
 	fi
-	run_unittest "${godot_windowed[@]}"
+	UNITTEST_PYTHON="$PY" run_unittest "${godot_windowed[@]}"
 }
 
 check_classification
