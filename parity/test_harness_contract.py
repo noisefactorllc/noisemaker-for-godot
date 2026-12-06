@@ -1167,6 +1167,49 @@ class ShadeHeadlessContractTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "null")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_windowed_gpu_renderers_from_each_platform_pass(self):
+        for renderer in (
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002489) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA RTX 4000 Ada Generation (0x000027B0)), NVIDIA)",
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (AMD, AMD Radeon RX 6800 XT (0x000073BF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        ):
+            result = self._violation("0", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "null", renderer)
+
+    def test_windowed_swiftshader_vulkan_device_fails_named(self):
+        result = self._violation(
+            "0",
+            "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), "
+            "SwiftShader driver)")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("reports SwiftShader", result.stdout)
+        self.assertIn("SHADE_HEADLESS=1", result.stdout)
+
+    def test_windowed_mint_with_an_unknown_renderer_fails_named(self):
+        # A renderer string that does not name a hardware GPU is no proof of
+        # GPU provenance: a masked string, a software rasterizer other than
+        # SwiftShader, or a device this guard does not know.
+        for renderer in (
+            "WebKit WebGL",
+            "ANGLE (Mesa, llvmpipe (LLVM 15.0.7, 256 bits), OpenGL 4.5)",
+            "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (Mesa, softpipe, OpenGL 3.3)",
+            "Unknown Future Device 9000",
+        ):
+            result = self._violation("0", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("is not identified as a hardware GPU", result.stdout, renderer)
+            self.assertIn("SHADE_HEADLESS=1", result.stdout, renderer)
+
+    def test_headless_shell_mint_is_not_judged_for_any_renderer(self):
+        for renderer in ("WebKit WebGL", "Unknown Future Device 9000", None):
+            result = self._violation("1", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "null", repr(renderer))
+
     def test_windowed_mint_without_renderer_evidence_fails_named(self):
         for renderer in (None, "", "   "):
             result = self._violation("0", renderer)
