@@ -33,7 +33,7 @@ const SOFTWARE_RENDERER = /swiftshader|llvmpipe|lavapipe|softpipe|basic render d
 
 // Hardware GPU vendors and product lines, as ANGLE and native GL drivers name
 // them in the unmasked renderer string.
-const GPU_RENDERER = /\b(?:nvidia|geforce|quadro|tesla|amd|radeon|ati technologies|intel|iris|apple m\d|apple gpu|mali|adreno|powervr|qualcomm)\b/i
+const GPU_RENDERER = /\b(?:nvidia|geforce|quadro|tesla|amd|radeon|ati technologies|intel|iris|apple m\d+|apple gpu|mali|adreno|powervr|qualcomm)\b/i
 
 // True when the renderer string names a hardware GPU and no software
 // rasterizer. Anything else, including a masked string such as "WebKit

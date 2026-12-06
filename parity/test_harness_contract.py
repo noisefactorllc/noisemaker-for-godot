@@ -1172,6 +1172,7 @@ class ShadeHeadlessContractTests(unittest.TestCase):
             "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002489) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA RTX 4000 Ada Generation (0x000027B0)), NVIDIA)",
             "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M10, Unspecified Version)",
             "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "ANGLE (AMD, AMD Radeon RX 6800 XT (0x000073BF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
         ):
