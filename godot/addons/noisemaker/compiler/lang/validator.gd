@@ -973,13 +973,13 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 
 	return {"args": args, "argSources": arg_sources, "authoredInputs": authored_inputs}
 
-func _find_element_id_record(step_args):
+func _find_element_id_record(step_args) -> Dictionary:
 	if not (step_args is Dictionary):
-		return null
+		return {}
 	for rec in _element_id_records:
 		if is_same(rec["args"], step_args):
 			return rec
-	return null
+	return {}
 
 func _collect_id_steps(node, out_steps: Array) -> void:
 	if node == null:
@@ -992,7 +992,7 @@ func _collect_id_steps(node, out_steps: Array) -> void:
 		return
 	if node.get("chain") is Array:
 		for step in node["chain"]:
-			if step is Dictionary and _find_element_id_record(step.get("args")) != null:
+			if step is Dictionary and not _find_element_id_record(step.get("args")).is_empty():
 				out_steps.append(step)
 	for key in ["then", "elif", "else", "body"]:
 		if node.has(key):
@@ -1005,8 +1005,8 @@ func _check_duplicate_element_ids(plans: Array) -> void:
 	_collect_id_steps(plans, steps)
 	var by_id := {}
 	for step in steps:
-		var rec = _find_element_id_record(step.get("args"))
-		if rec == null:
+		var rec: Dictionary = _find_element_id_record(step.get("args"))
+		if rec.is_empty():
 			continue
 		var scope: String = str(rec.get("scope", ""))
 		if not scope.is_empty():
