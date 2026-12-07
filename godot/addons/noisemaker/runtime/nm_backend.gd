@@ -67,6 +67,8 @@ void main() {
 # fullResolution (reference pipeline.js getUniforms): reference shaders multiply
 # by them instead of dividing so both of the reference's backends evaluate the
 # same correctly-rounded multiply.
+const NMHash := preload("res://addons/noisemaker/runtime/nm_hash.gd")
+const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
 const ENGINE_GLOBALS := {
 	"resolution": true, "time": true, "aspectRatio": true, "tileOffset": true,
 	"fullResolution": true, "renderScale": true, "deltaTime": true, "frame": true,
@@ -658,7 +660,7 @@ func _depth_texture(size: Vector2i) -> RID:
 	return texture
 
 func _ensure_default_mesh_texture(tex_id: String) -> bool:
-	var base_id := tex_id.get_slice("_chain_", 0)
+	var base_id := tex_id.get_slice("_chain_", 0).get_slice("_id_", 0)
 	if base_id != "global_mesh0_positions" and base_id != "global_mesh0_normals":
 		return false
 	if not _textures.has(tex_id):
@@ -1415,21 +1417,11 @@ static func default_surface_dims(tex_id: String, screen_size: Vector2i) -> Vecto
 # --- shader assembly ------------------------------------------------------
 
 func _resolve_includes(src: String) -> String:
-	var out := ""
-	for line in src.split("\n"):
-		var t := line.strip_edges()
-		if t.begins_with("#include"):
-			var inc := t.get_slice('"', 1)
-			var ip := addon_dir + "/shaders/" + inc
-			var f := FileAccess.open(ip, FileAccess.READ)
-			if f:
-				out += f.get_as_text() + "\n"
-				f.close()
-			else:
-				push_error("missing include: " + ip)
-		else:
-			out += line + "\n"
-	return out
+	var expanded := NMHash.expand_glsl_includes(src, addon_dir + "/shaders", true)
+	if not expanded["ok"]:
+		push_error("shader include error: " + str(expanded["error"]))
+		return ""
+	return str(expanded["source"])
 
 # Insert text right after the #version line (defines/UBO decl must precede use).
 func _inject_after_version(src: String, inject: String) -> String:
@@ -2345,12 +2337,18 @@ func _value_floats(v) -> Array:
 		return out
 	return [float(v)]
 
-func _default_for_uniform(globals: Dictionary, uniform_name: String):
-	if globals.has(uniform_name) and globals[uniform_name].has("default"):
-		return globals[uniform_name]["default"]
+func _spec_for_uniform(globals: Dictionary, uniform_name: String):
+	if globals.has(uniform_name) and globals[uniform_name] is Dictionary:
+		return globals[uniform_name]
 	for global_spec in globals.values():
 		if global_spec is Dictionary and str(global_spec.get("uniform", "")) == uniform_name:
-			return global_spec.get("default")
+			return global_spec
+	return null
+
+func _default_for_uniform(globals: Dictionary, uniform_name: String):
+	var spec = _spec_for_uniform(globals, uniform_name)
+	if spec is Dictionary and spec.has("default"):
+		return spec["default"]
 	return null
 
 func _audio_values(name: String) -> Array:
@@ -2378,7 +2376,10 @@ func _audio_layout(fn: String) -> Dictionary:
 	_audio_layouts[fn] = layout
 	return layout
 
+var last_pack_error: String = ""
+
 func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) -> PackedByteArray:
+	last_pack_error = ""
 	var max_slot := 0
 	for name in layout:
 		max_slot = max(max_slot, int(layout[name]["slot"]) + int(layout[name].get("columns", 1)) - 1)
@@ -2390,6 +2391,7 @@ func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) ->
 		var slot := int(layout[name]["slot"])
 		var offs := _comp_offsets(str(layout[name]["components"]))
 		var vals: Array
+		var spec = _spec_for_uniform(globals, str(name))
 		if str(name).begins_with("audioWaveform_") or str(name).begins_with("audioSpectrum_"):
 			vals = _audio_values(str(name))
 		elif ENGINE_GLOBALS.has(name):
@@ -2399,6 +2401,13 @@ func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) ->
 		else:
 			var default_value = _default_for_uniform(globals, str(name))
 			vals = _value_floats(default_value) if default_value != null else [0.0]
+		if spec is Dictionary and str(spec.get("type", "")) == "int" and vals.size() > 0:
+			var coerced := DiscreteInt.coerce_discrete_int(vals[0], spec.get("min"), spec.get("max"))
+			if not coerced["ok"]:
+				last_pack_error = "Discrete int uniform '%s' out of exact f32 range (got %s)" % [str(name), str(vals[0])]
+				push_error(last_pack_error)
+				return PackedByteArray()
+			vals = [float(coerced["value"])]
 		var columns := int(layout[name].get("columns", 1))
 		if columns == 3:
 			for column in 3:
