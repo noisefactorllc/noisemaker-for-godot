@@ -48,7 +48,7 @@ class StateScopeTests(unittest.TestCase):
                 reg.load_all()
 
                 # Two different effects naming the same global_ca_state isolate on 2.x, share under shaders 1.
-                var r1 := reg.register_portable_effect({
+                reg._register_effect({
                     "name": "ca2d", "func": "ca2d", "namespace": "user", "starter": true,
                     "textures": {"global_ca_state": {"width": 64, "height": 64, "format": "rgba16f"}},
                     "globals": {},
@@ -57,7 +57,7 @@ class StateScopeTests(unittest.TestCase):
                         {"name": "out", "program": "main", "inputs": {"s": "global_ca_state"}, "outputs": {"fragColor": "outputTex"}},
                     ],
                 })
-                var r2 := reg.register_portable_effect({
+                reg._register_effect({
                     "name": "ca3d", "func": "ca3d", "namespace": "user", "starter": false,
                     "textures": {"global_ca_state": {"width": 64, "height": 64, "format": "rgba16f"}},
                     "globals": {},
@@ -66,8 +66,8 @@ class StateScopeTests(unittest.TestCase):
                         {"name": "out", "program": "main", "inputs": {"s": "global_ca_state"}, "outputs": {"fragColor": "outputTex"}},
                     ],
                 })
-                if not r1["ok"] or not r2["ok"]:
-                    print("FAIL register ca2d/ca3d ", r1, r2)
+                if reg.get_effect("user.ca2d") == null or reg.get_effect("user.ca3d") == null:
+                    print("FAIL register ca2d/ca3d")
                     quit(1); return
 
                 var e2x := _expand("search user\\nca2d().ca3d().write(o0)\\nrender(o0)", reg)
@@ -81,7 +81,7 @@ class StateScopeTests(unittest.TestCase):
                     quit(1); return
 
                 # Cooperating groups share and key by owner's _id:
-                reg.register_portable_effect({
+                reg._register_effect({
                     "name": "fieldOwner", "func": "fieldOwner", "namespace": "user", "starter": true,
                     "cooperatingGroups": [{"group": "flowField", "role": "owner", "resources": {"global_flow": "read-write"}}],
                     "textures": {"global_flow": {"width": {"param": "grid", "default": 64}, "height": 64, "format": "rgba16f"}},
@@ -91,7 +91,7 @@ class StateScopeTests(unittest.TestCase):
                         {"name": "out", "program": "main", "inputs": {"f": "global_flow"}, "outputs": {"fragColor": "outputTex"}},
                     ],
                 })
-                reg.register_portable_effect({
+                reg._register_effect({
                     "name": "fieldReader", "func": "fieldReader", "namespace": "user", "starter": false,
                     "cooperatingGroups": [{"group": "flowField", "role": "reader", "resources": {"global_flow": "read"}}],
                     "globals": {},
@@ -107,6 +107,43 @@ class StateScopeTests(unittest.TestCase):
                     quit(1); return
                 if ecoop.get("cooperatingBindings", []).size() != 1:
                     print("FAIL cooperatingBindings ", ecoop.get("cooperatingBindings"))
+                    quit(1); return
+
+                # Duplicate _id emits S010 and keeps position key on the second element
+                var p_dup := Parser.new()
+                var v_dup := Validator.new(reg).validate(p_dup.parse_tokens(Lexer.lex('search user\\nca2d(_id: "dup").ca3d(_id: "dup").write(o0)\\nrender(o0)')))
+                var has_s010 := false
+                for d in v_dup["diagnostics"]:
+                    if d.get("code") == "S010":
+                        has_s010 = true
+                if not has_s010 or not v_dup["plans"][0]["chain"][1].get("idDuplicate", false):
+                    print("FAIL duplicate _id S010 ", v_dup["diagnostics"], v_dup["plans"][0]["chain"][1])
+                    quit(1); return
+                var e_dup := Expander.new(reg).expand(v_dup)
+                if e_dup["passes"][0]["outputs"]["fragColor"] != "global_ca_state_id_dup@user.ca2d":
+                    print("FAIL first _id key ", e_dup["passes"][0])
+                    quit(1); return
+                if e_dup["passes"][2]["outputs"]["fragColor"] == "global_ca_state_id_dup@user.ca3d":
+                    print("FAIL duplicate _id should keep position key ", e_dup["passes"][2])
+                    quit(1); return
+
+                # Particle pipeline fallback shares xyz/vel/rgba while isolating private flow base_color and trail
+                var e_pts := _expand("search render, points\\npointsEmit().flow().flow().pointsRender().pointsRender().write(o0)\\nrender(o0)", reg)
+                var flow_base_outs: Array = []
+                var trail_outs: Array = []
+                for p in e_pts["passes"]:
+                    var outs: Dictionary = p.get("outputs", {})
+                    if p.get("effectFunc") == "flow" and outs.has("outBaseColor"):
+                        flow_base_outs.append(outs["outBaseColor"])
+                    if p.get("effectFunc") == "pointsRender" and str(outs.get("fragColor", "")).begins_with("global_points_trail"):
+                        var tname: String = str(outs["fragColor"])
+                        if not trail_outs.has(tname):
+                            trail_outs.append(tname)
+                if flow_base_outs.size() != 2 or flow_base_outs[0] == flow_base_outs[1]:
+                    print("FAIL private flow base_color ", flow_base_outs)
+                    quit(1); return
+                if trail_outs.size() != 2:
+                    print("FAIL private pointsRender trail ", trail_outs)
                     quit(1); return
 
                 # Backend mesh texture helper strips _id_ scope as well as _chain_

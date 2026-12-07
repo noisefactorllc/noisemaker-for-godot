@@ -2591,6 +2591,9 @@ func execute_pass(p: Dictionary) -> bool:
 		set0_uniforms.append(su)
 	else:
 		var ubytes := _pack_pass(p)
+		if ubytes.is_empty():
+			rd.free_rid(fb)
+			return false
 		ubo = rd.uniform_buffer_create(ubytes.size(), ubytes)
 		var u0 := RDUniform.new()
 		u0.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
@@ -2800,7 +2803,8 @@ func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> 
 				continue
 			var rc := _repeat_count(p)
 			for _iter in rc:
-				execute_pass(p)
+				if not execute_pass(p):
+					continue
 				_update_frame_bindings(p)
 				if rc > 1:
 					_adopt_iteration_bindings(p)

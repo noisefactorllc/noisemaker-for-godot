@@ -21,20 +21,14 @@ const PaletteExpansion := preload("res://addons/noisemaker/compiler/graph/palett
 const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
 
 const _GROUP_OWNER_ROLES := {"owner": true, "writer": true, "host-filled": true}
-const _BUILTIN_COOPERATING_GROUPS := {
-	"render.loopBegin": [{"group": "loop", "role": "owner", "resources": {"global_accum": "read-write", "global_loop_state": "read-write"}}],
-	"render.loopEnd": [{"group": "loop", "role": "reader-writer", "resources": {"global_accum": "read-write", "global_loop_state": "read-write"}}],
-	"render.meshLoader": [{"group": "mesh", "role": "host-filled", "resources": {"global_mesh0_positions": "host-filled", "global_mesh0_normals": "host-filled", "global_mesh0_uvs": "host-filled"}}],
-	"render.meshRender": [{"group": "mesh", "role": "reader", "resources": {"global_mesh0_positions": "read", "global_mesh0_normals": "read", "global_mesh0_uvs": "read"}}],
-	"render.pointsEmit": [{"group": "particles", "role": "owner", "resources": {"global_xyz": "read-write", "global_vel": "read-write", "global_rgba": "read-write", "global_points_trail": "read-write", "global_life_data": "read-write"}}],
-	"render.pointsRender": [{"group": "particles", "role": "reader", "resources": {"global_xyz": "read", "global_vel": "read", "global_rgba": "read", "global_points_trail": "read-write", "global_life_data": "read"}}],
-	"render.pointsBillboardRender": [{"group": "particles", "role": "reader", "resources": {"global_xyz": "read", "global_vel": "read", "global_rgba": "read", "global_points_trail": "read-write", "global_life_data": "read"}}],
-}
+const _LEGACY_PARTICLE_SHARED_GLOBALS := ["global_xyz", "global_vel", "global_rgba"]
 
 static func element_state_key(id_str: String, op: String) -> String:
 	return "id_%s@%s" % [id_str, op]
 
 static func element_identity(step: Dictionary):
+	if step.get("idDuplicate", false):
+		return null
 	var args = step.get("args")
 	if not (args is Dictionary):
 		return null
@@ -175,24 +169,87 @@ func _resolve_enum(path: String):
 		return node["value"]
 	return null
 
-func _effective_cooperating_groups(effect_def: Dictionary, op_name: String):
+func _effective_cooperating_groups(effect_def: Dictionary, _op_name: String):
 	var declared = effect_def.get("cooperatingGroups")
 	if declared is Array:
 		return declared
-	if _BUILTIN_COOPERATING_GROUPS.has(op_name):
-		return _BUILTIN_COOPERATING_GROUPS[op_name]
-	if op_name.begins_with("points."):
-		var fn_name := op_name.substr("points.".length())
-		var resources := {
-			"global_xyz": "read-write",
-			"global_vel": "read-write",
-			"global_rgba": "read-write",
-			"global_points_trail": "read-write",
-			"global_life_data": "read-write",
-		}
-		resources["global_%s_base_color" % fn_name] = "read-write"
-		return [{"group": "particles", "role": "reader-writer", "resources": resources}]
-	return null
+	var ns := str(effect_def.get("namespace", ""))
+	if effect_def.has("tiling") or effect_def.has("loopLevel") or effect_def.has("format") or (ns != "points" and ns != "render"):
+		return null
+	var read_globals := {}
+	var write_globals := {}
+	var textures = effect_def.get("textures")
+	if textures is Dictionary:
+		for tex_name in textures:
+			if str(tex_name).begins_with("global_"):
+				write_globals[str(tex_name)] = true
+	for out_key in ["outputXyz", "outputVel", "outputRgba"]:
+		var out_name = effect_def.get(out_key)
+		if out_name is String and out_name.begins_with("global_"):
+			write_globals[out_name] = true
+	var passes_arr = effect_def.get("passes")
+	if passes_arr is Array:
+		for p in passes_arr:
+			if not (p is Dictionary):
+				continue
+			var p_in = p.get("inputs")
+			if p_in is Dictionary:
+				for ref in p_in.values():
+					if ref is String and ref.begins_with("global_"):
+						read_globals[ref] = true
+			var p_out = p.get("outputs")
+			if p_out is Dictionary:
+				for ref in p_out.values():
+					if ref is String and ref.begins_with("global_"):
+						write_globals[ref] = true
+	var all_globals := {}
+	for g in read_globals:
+		all_globals[g] = true
+	for g in write_globals:
+		all_globals[g] = true
+	var groups: Array = []
+
+	var particle_resources := {}
+	var particle_has_write := false
+	for name in _LEGACY_PARTICLE_SHARED_GLOBALS:
+		if not all_globals.has(name):
+			continue
+		var r := read_globals.has(name)
+		var w := write_globals.has(name)
+		if w:
+			particle_has_write = true
+		particle_resources[name] = "read-write" if (r and w) else ("write" if w else "read")
+	if not particle_resources.is_empty():
+		var is_owner: bool = (textures is Dictionary and textures.has("global_xyz"))
+		groups.append({
+			"group": "particles",
+			"role": "owner" if is_owner else ("reader-writer" if particle_has_write else "reader"),
+			"resources": particle_resources,
+		})
+
+	if all_globals.has("global_accum"):
+		var r := read_globals.has("global_accum")
+		var w := write_globals.has("global_accum")
+		groups.append({
+			"group": "loop",
+			"role": ("reader-writer" if r else "writer") if w else "reader",
+			"resources": {"global_accum": "read-write" if (r and w) else ("write" if w else "read")},
+		})
+
+	var mesh_re := RegEx.new()
+	mesh_re.compile("^global_mesh\\d+_(positions|normals)$")
+	var mesh_resources := {}
+	for name in all_globals:
+		if mesh_re.search(str(name)) != null:
+			mesh_resources[name] = "host-filled" if bool(effect_def.get("externalMesh", false)) else "read"
+	if not mesh_resources.is_empty():
+		groups.append({
+			"group": "mesh",
+			"role": "host-filled" if bool(effect_def.get("externalMesh", false)) else "reader",
+			"resources": mesh_resources,
+		})
+
+	return groups if not groups.is_empty() else null
 
 func _find_cooperating_group_resource(effect_def: Dictionary, tex_name: String, op_name: String):
 	var groups = _effective_cooperating_groups(effect_def, op_name)

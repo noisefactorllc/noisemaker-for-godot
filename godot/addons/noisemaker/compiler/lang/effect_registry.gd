@@ -188,21 +188,35 @@ func _register_effect(def: Dictionary) -> void:
 	if not ver_err.is_empty():
 		push_error("EffectRegistry: " + ver_err)
 		return
+	var field_err := validate_definition_fields(def)
+	if not field_err.is_empty():
+		push_error("EffectRegistry: " + field_err)
+		return
 	var ns: String = def.get("namespace", "")
 	var fn: String = def.get("func", "")
 	if fn == "":
 		return
+	var registered := def
+	var raw_passes = def.get("passes")
+	if raw_passes is Dictionary:
+		var norm_passes: Array = []
+		for pk in raw_passes:
+			var item: Dictionary = raw_passes[pk].duplicate(true)
+			item["name"] = pk
+			norm_passes.append(item)
+		registered = def.duplicate(true)
+		registered["passes"] = norm_passes
 	# effect dir name == func for the whole catalog, so the "<ns>/<name>" key uses func.
 	var effect_name := fn
 
 	# four lookup keys (key 4 duplicates key 2; reference registers it redundantly).
-	_effects[fn] = def
-	_effects[ns + "." + fn] = def
-	_effects[ns + "/" + effect_name] = def
-	_effects[ns + "." + effect_name] = def
+	_effects[fn] = registered
+	_effects[ns + "." + fn] = registered
+	_effects[ns + "/" + effect_name] = registered
+	_effects[ns + "." + effect_name] = registered
 
 	# op-spec: args derived from globals -----------------------------------
-	var globals = def.get("globals", {})
+	var globals = registered.get("globals", {})
 	var args: Array = []
 	if globals is Dictionary:
 		for key in globals:
@@ -254,7 +268,7 @@ func _register_effect(def: Dictionary) -> void:
 		_param_aliases[ns + "." + fn] = def["paramAliases"]
 
 	# starter set (pass-rule; ns.func only — mirrors export-graph) ---------
-	if _is_starter_def(def):
+	if _is_starter_def(registered):
 		_starter_ops[ns + "." + fn] = true
 
 	# define-map: globals carrying `define` -> {globalKey: DEFINE_NAME} (orchestrator promotion)
@@ -267,142 +281,103 @@ func _register_effect(def: Dictionary) -> void:
 		if not defs.is_empty():
 			_define_map[ns + "." + fn] = defs
 
-func register_portable_effect(def: Dictionary) -> Dictionary:
+static func validate_definition_fields(def: Dictionary) -> String:
 	var ver_err := validate_definition_version(def)
 	if not ver_err.is_empty():
-		return {"ok": false, "error": "Portable effect: " + ver_err}
-	var func_name = def.get("func")
-	if func_name == null:
-		func_name = def.get("name")
-	if not (func_name is String) or not _is_valid_identifier(func_name):
-		return {"ok": false, "error": "Portable effect: func must be a DSL identifier"}
-	if def.has("namespace") and str(def["namespace"]) != "user":
-		return {"ok": false, "error": "Portable effect: namespace must be user"}
-	if def.has("paramAliases"):
-		return {"ok": false, "error": "Portable effect: paramAliases is no longer supported"}
+		return ver_err
 	if def.has("starter") and typeof(def["starter"]) != TYPE_BOOL:
-		return {"ok": false, "error": "Portable effect: starter must be boolean"}
+		return "starter must be boolean"
 	if def.has("loopLevel"):
 		var ll = def["loopLevel"]
 		if not (ll is String) or not LOOP_LEVELS.has(ll):
-			return {"ok": false, "error": "Portable effect: loopLevel must be 'noise' or 'exact'"}
-	# Validate tiling / tilingReason / samplingRadius
+			return "loopLevel must be 'noise' or 'exact'"
 	if not def.has("tiling"):
 		if def.has("tilingReason"):
-			return {"ok": false, "error": "Portable effect: tilingReason requires tiling: \"none\""}
+			return "tilingReason requires tiling: \"none\""
 		if def.has("samplingRadius"):
-			return {"ok": false, "error": "Portable effect: samplingRadius requires a tiling declaration"}
+			return "samplingRadius requires a tiling declaration"
 	else:
 		var tiling = def["tiling"]
 		if not (tiling is String) or not TILING_MODES.has(tiling):
-			return {"ok": false, "error": "Portable effect: tiling must be exact, overlap, or none"}
+			return "tiling must be exact, overlap, or none"
 		if tiling == "exact":
 			if def.has("tilingReason"):
-				return {"ok": false, "error": "Portable effect: tilingReason is only allowed when tiling is \"none\""}
+				return "tilingReason is only allowed when tiling is \"none\""
 			if def.has("samplingRadius") and (not _is_finite_num(def["samplingRadius"]) or float(def["samplingRadius"]) != 0.0):
-				return {"ok": false, "error": "Portable effect: samplingRadius must be 0 or omitted when tiling is \"exact\""}
+				return "samplingRadius must be 0 or omitted when tiling is \"exact\""
 		elif tiling == "overlap":
 			if def.has("tilingReason"):
-				return {"ok": false, "error": "Portable effect: tilingReason is only allowed when tiling is \"none\""}
+				return "tilingReason is only allowed when tiling is \"none\""
 			if not def.has("samplingRadius"):
-				return {"ok": false, "error": "Portable effect: samplingRadius is required when tiling is \"overlap\""}
+				return "samplingRadius is required when tiling is \"overlap\""
 			var sr = def["samplingRadius"]
 			if _is_finite_num(sr):
 				if float(sr) < 0.0:
-					return {"ok": false, "error": "Portable effect: samplingRadius must be non-negative"}
+					return "samplingRadius must be non-negative"
 			elif not (sr is Dictionary) or sr.is_empty():
-				return {"ok": false, "error": "Portable effect: samplingRadius must be a non-negative number or object"}
+				return "samplingRadius must be a non-negative number or object"
 		elif tiling == "none":
 			var tr = def.get("tilingReason")
 			if not (tr is String) or tr.strip_edges().is_empty():
-				return {"ok": false, "error": "Portable effect: tilingReason must be a non-empty string when tiling is \"none\""}
+				return "tilingReason must be a non-empty string when tiling is \"none\""
 			if def.has("samplingRadius"):
-				return {"ok": false, "error": "Portable effect: samplingRadius must be omitted when tiling is \"none\""}
-	# Validate cooperatingGroups
+				return "samplingRadius must be omitted when tiling is \"none\""
 	if def.has("cooperatingGroups"):
 		var groups = def["cooperatingGroups"]
 		if not (groups is Array):
-			return {"ok": false, "error": "Portable effect: cooperatingGroups must be an array"}
+			return "cooperatingGroups must be an array"
 		for entry in groups:
 			if not (entry is Dictionary):
-				return {"ok": false, "error": "Portable effect: cooperatingGroups entry must be an object"}
+				return "cooperatingGroups entry must be an object"
 			if not (entry.get("group") is String) or str(entry["group"]).strip_edges().is_empty():
-				return {"ok": false, "error": "Portable effect: cooperatingGroups.group must be a non-empty string"}
+				return "cooperatingGroups.group must be a non-empty string"
 			if not (entry.get("role") is String) or not COOPERATING_GROUP_ROLES.has(entry["role"]):
-				return {"ok": false, "error": "Portable effect: invalid cooperatingGroups.role"}
+				return "invalid cooperatingGroups.role"
 			var res = entry.get("resources")
 			if not (res is Dictionary) or res.is_empty():
-				return {"ok": false, "error": "Portable effect: cooperatingGroups.resources must be a nonempty object"}
+				return "cooperatingGroups.resources must be a nonempty object"
 			for rk in res:
 				if not (rk is String) or not rk.begins_with("global_"):
-					return {"ok": false, "error": "Portable effect: cooperatingGroups resource must start with global_"}
+					return "cooperatingGroups resource must start with global_"
 				if not (res[rk] is String) or not COOPERATING_RESOURCE_ROLES.has(res[rk]):
-					return {"ok": false, "error": "Portable effect: invalid cooperatingGroups resource role"}
-	# Validate includes
+					return "invalid cooperatingGroups resource role"
 	if def.has("includes"):
 		var inc_errs := NMHash.validate_declared_includes(def["includes"])
 		if not inc_errs.is_empty():
-			return {"ok": false, "error": "Portable effect: " + str(inc_errs[0])}
-	# Normalize passes (v2 object map or legacy array)
-	var raw_passes = def.get("passes")
-	var passes: Array = []
-	if def.has("format") and raw_passes is Dictionary:
-		if raw_passes.is_empty():
-			return {"ok": false, "error": "Portable effect: passes must be nonempty"}
-		for pk in raw_passes:
-			if not (pk is String) or not _is_valid_identifier(pk):
-				return {"ok": false, "error": "Portable effect: pass key must be a DSL identifier"}
-			var pb = raw_passes[pk]
-			if not (pb is Dictionary):
-				return {"ok": false, "error": "Portable effect: pass must be an object"}
-			if pb.has("name") and str(pb["name"]) != pk:
-				return {"ok": false, "error": "Portable effect: pass name must equal its key"}
-			var item: Dictionary = pb.duplicate(true)
-			item["name"] = pk
-			passes.append(item)
-	elif raw_passes is Dictionary:
-		return {"ok": false, "error": "Portable effect: named passes require format \"%s\" and version %d" % [PORTABLE_FORMAT, PORTABLE_VERSION]}
-	elif raw_passes is Array and not raw_passes.is_empty():
-		passes = raw_passes.duplicate(true)
-	else:
-		return {"ok": false, "error": "Portable effect: passes must be a nonempty array"}
-	# Validate globals fields (inheritsSeed, unset, displayOrder)
+			return str(inc_errs[0])
+	if def.has("passes"):
+		var raw_passes = def.get("passes")
+		if def.has("format") and raw_passes is Dictionary:
+			if raw_passes.is_empty():
+				return "passes must be nonempty"
+			for pk in raw_passes:
+				if not (pk is String) or not _is_valid_identifier(pk):
+					return "pass key must be a DSL identifier"
+				var pb = raw_passes[pk]
+				if not (pb is Dictionary):
+					return "pass must be an object"
+				if pb.has("name") and str(pb["name"]) != pk:
+					return "pass name must equal its key"
+		elif raw_passes is Dictionary:
+			return "named passes require format \"%s\" and version %d" % [PORTABLE_FORMAT, PORTABLE_VERSION]
 	if def.has("globals"):
 		var gl = def["globals"]
 		if not (gl is Dictionary):
-			return {"ok": false, "error": "Portable effect: globals must be an object"}
+			return "globals must be an object"
 		for gk in gl:
 			var spec = gl[gk]
 			if not (spec is Dictionary):
-				return {"ok": false, "error": "Portable effect: global spec must be an object"}
+				return "global spec must be an object"
 			if spec.has("inheritsSeed") and (typeof(spec["inheritsSeed"]) != TYPE_BOOL or spec["inheritsSeed"] != true):
-				return {"ok": false, "error": "Portable effect: globals.%s.inheritsSeed must be true when present" % str(gk)}
+				return "globals.%s.inheritsSeed must be true when present" % str(gk)
 			if spec.has("unset"):
 				if not INPUT_TEXTURE_TYPES.has(str(spec.get("type", ""))):
-					return {"ok": false, "error": "Portable effect: globals.%s.unset is only valid on surface/volume/geometry" % str(gk)}
+					return "globals.%s.unset is only valid on surface/volume/geometry" % str(gk)
 				if not (spec["unset"] is String) or not UNSET_BEHAVIORS.has(spec["unset"]):
-					return {"ok": false, "error": "Portable effect: globals.%s.unset must be chain, black, own, or named" % str(gk)}
+					return "globals.%s.unset must be chain, black, own, or named" % str(gk)
 			if spec.has("displayOrder") and (typeof(spec["displayOrder"]) == TYPE_BOOL or not _is_finite_num(spec["displayOrder"])):
-				return {"ok": false, "error": "Portable effect: globals.%s.displayOrder must be a finite number" % str(gk)}
-	if _effects.has("user." + func_name) or _effects.has("user/" + func_name):
-		return {"ok": false, "error": "Portable effect: user.%s is already registered" % func_name}
-	var registered := def.duplicate(true)
-	registered["namespace"] = "user"
-	registered["func"] = func_name
-	registered["passes"] = passes
-	var prev_bare = _effects.get(func_name)
-	_register_effect(registered)
-	# Preserve existing bare builtin lookup (or absence) for portable user.* effects.
-	if prev_bare != null:
-		_effects[func_name] = prev_bare
-	else:
-		_effects.erase(func_name)
-	if registered.has("starter") and typeof(registered["starter"]) == TYPE_BOOL:
-		if registered["starter"]:
-			_starter_ops["user." + func_name] = true
-		else:
-			_starter_ops.erase("user." + func_name)
-	return {"ok": true, "definition": registered}
+				return "globals.%s.displayOrder must be a finite number" % str(gk)
+	return ""
 
 # An effect is a starter iff no pass consumes an upstream-surface input (export-graph rule).
 func _is_starter_def(def: Dictionary) -> bool:

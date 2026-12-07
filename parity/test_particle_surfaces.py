@@ -44,7 +44,7 @@ class ParticleSurfacesTests(unittest.TestCase):
                 var reg := EffectRegistry.new()
                 reg.load_all()
 
-                reg.register_portable_effect({
+                reg._register_effect({
                     "name": "emitSurf", "func": "emitSurf", "namespace": "user", "starter": true,
                     "cooperatingGroups": [{"group": "particles", "role": "owner", "resources": {"global_xyz": "read-write"}}],
                     "textures": {"global_xyz": {"width": 64, "height": 64, "format": "rgba32f"}},
@@ -57,7 +57,7 @@ class ParticleSurfacesTests(unittest.TestCase):
                         {"name": "out", "program": "main", "inputs": {"xyz": "global_xyz"}, "outputs": {"fragColor": "outputTex"}},
                     ],
                 })
-                reg.register_portable_effect({
+                reg._register_effect({
                     "name": "behaveSurf", "func": "behaveSurf", "namespace": "user", "starter": false,
                     "cooperatingGroups": [{"group": "particles", "role": "reader-writer", "resources": {"global_xyz": "read-write"}}],
                     "globals": {

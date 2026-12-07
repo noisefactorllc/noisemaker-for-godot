@@ -35,6 +35,7 @@ const _TABLE := {
 	"S006": ["Starter chain missing write() call", "error", "semantic"],
 	"S007": ["Deprecated parameter alias", "warning", "semantic"],
 	"S008": ["Deprecated effect", "warning", "semantic"],
+	"S010": ["Duplicate element id", "warning", "semantic"],
 	"S016": ["Integer value out of exact f32 range", "error", "semantic"],
 	"R001": ["Runtime error", "error", "runtime"],
 }

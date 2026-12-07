@@ -24,14 +24,16 @@ static func is_valid_discrete_int_bound(v) -> bool:
 		return false
 	return abs(int(f)) < DISCRETE_INT_LIMIT
 
-# JS Math.round(x): round half toward +infinity (floor(x + 0.5)), normalizing -0 to 0.
+# JS Math.round(x): exact binary64 round half toward +infinity (NOT floor(x + 0.5),
+# which rounds 0.49999999999999994 up to 1), normalizing -0 to 0.
 static func round_discrete_canonical(v: float) -> int:
-	var r := int(floor(v + 0.5))
+	if v == 0.0:
+		return 0
+	var f: float = floor(v)
+	var r: int = int(f + 1.0) if (v - f) >= 0.5 else int(f)
 	return 0 if r == 0 else r
 
 static func coerce_discrete_int(raw, min_val = null, max_val = null) -> Dictionary:
-	if typeof(raw) == TYPE_BOOL:
-		raw = 1 if raw else 0
 	if not is_finite_number(raw):
 		return {"ok": false, "reason": "non-finite", "value": null, "rounded": null, "out_of_range": false}
 	var f := float(raw)
@@ -41,12 +43,14 @@ static func coerce_discrete_int(raw, min_val = null, max_val = null) -> Dictiona
 	var rounded := round_discrete_canonical(f)
 	if abs(rounded) >= DISCRETE_INT_LIMIT:
 		return {"ok": false, "reason": "out-of-exact-range", "value": null, "rounded": rounded, "out_of_range": false}
-	var clamped := rounded
+	var clamped = rounded
 	var out_of_range := false
-	if is_finite_number(min_val) and clamped < int(min_val):
-		clamped = int(min_val)
+	if is_finite_number(min_val) and float(clamped) < float(min_val):
+		var mn := float(min_val)
+		clamped = int(mn) if floor(mn) == mn else mn
 		out_of_range = true
-	if is_finite_number(max_val) and clamped > int(max_val):
-		clamped = int(max_val)
+	if is_finite_number(max_val) and float(clamped) > float(max_val):
+		var mx := float(max_val)
+		clamped = int(mx) if floor(mx) == mx else mx
 		out_of_range = true
 	return {"ok": true, "reason": "", "value": clamped, "rounded": rounded, "out_of_range": out_of_range}

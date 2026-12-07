@@ -48,6 +48,24 @@ class DiscreteIntTests(unittest.TestCase):
                 if DiscreteInt.round_discrete_canonical(2.5) != 3:
                     print("FAIL 2.5")
                     quit(1); return
+                if DiscreteInt.round_discrete_canonical(0.49999999999999994) != 0:
+                    print("FAIL 0.49999999999999994")
+                    quit(1); return
+                if DiscreteInt.round_discrete_canonical(-0.5000000000000001) != -1:
+                    print("FAIL -0.5000000000000001")
+                    quit(1); return
+                var hi_half := DiscreteInt.coerce_discrete_int(16777215.5)
+                if hi_half["ok"]:
+                    print("FAIL 16777215.5 accepted")
+                    quit(1); return
+                var lo_half := DiscreteInt.coerce_discrete_int(-16777215.5)
+                if not lo_half["ok"] or lo_half["value"] != -16777215:
+                    print("FAIL -16777215.5 ", lo_half)
+                    quit(1); return
+                var bool_res := DiscreteInt.coerce_discrete_int(true)
+                if bool_res["ok"] or bool_res["reason"] != "non-finite":
+                    print("FAIL bool accepted ", bool_res)
+                    quit(1); return
                 if not DiscreteInt.is_valid_discrete_int_bound(16777215):
                     print("FAIL bound 2^24-1")
                     quit(1); return

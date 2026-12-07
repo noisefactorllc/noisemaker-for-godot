@@ -56,6 +56,8 @@ var _pending_lets: Dictionary    # names of the lets that come after the current
 var _reads_before_let: Dictionary  # Ident positions that already have their read-before-let S003
 var _program_shaders = null        # shaders pragma metadata if present on AST
 
+var _element_id_records: Array = []  # [{"args": Dictionary, "id": String, "at": Dictionary, "scope": String}]
+
 func _init(registry) -> void:
 	reg = registry
 
@@ -70,6 +72,7 @@ func validate(ast: Dictionary) -> Dictionary:
 	_next_var = 0
 	_pending_lets = {}
 	_reads_before_let = {}
+	_element_id_records = []
 	_program_shaders = ast.get("shaders")
 	_enums_project = reg.enums.project()
 	_enums_std = reg.enums.std()
@@ -98,6 +101,7 @@ func validate(ast: Dictionary) -> Dictionary:
 			plans.push_back(compiled)
 		index += 1
 	_declare_vars_before(9223372036854775807)
+	_check_duplicate_element_ids(plans)
 
 	var result := {
 		"plans": plans,
@@ -940,6 +944,7 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 			var id_val := str(id_node.get("value", ""))
 			if _is_valid_element_id(id_val):
 				args["_id"] = id_val
+				_element_id_records.append({"args": args, "id": id_val, "at": id_node, "scope": ""})
 			else:
 				_push_diag("S001", id_node, "Invalid _id '%s' for %s() (must match [A-Za-z][A-Za-z0-9_]*)" % [id_val, call.get("name")])
 		else:
@@ -967,6 +972,58 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 				_push_diag("S001", kw[key], "Unknown argument '%s' for %s()" % [key, call.get("name")])
 
 	return {"args": args, "argSources": arg_sources, "authoredInputs": authored_inputs}
+
+func _find_element_id_record(step_args):
+	if not (step_args is Dictionary):
+		return null
+	for rec in _element_id_records:
+		if is_same(rec["args"], step_args):
+			return rec
+	return null
+
+func _collect_id_steps(node, out_steps: Array) -> void:
+	if node == null:
+		return
+	if node is Array:
+		for item in node:
+			_collect_id_steps(item, out_steps)
+		return
+	if not (node is Dictionary):
+		return
+	if node.get("chain") is Array:
+		for step in node["chain"]:
+			if step is Dictionary and _find_element_id_record(step.get("args")) != null:
+				out_steps.append(step)
+	for key in ["then", "elif", "else", "body"]:
+		if node.has(key):
+			_collect_id_steps(node[key], out_steps)
+
+func _check_duplicate_element_ids(plans: Array) -> void:
+	if _element_id_records.is_empty():
+		return
+	var steps: Array = []
+	_collect_id_steps(plans, steps)
+	var by_id := {}
+	for step in steps:
+		var rec = _find_element_id_record(step.get("args"))
+		if rec == null:
+			continue
+		var scope: String = str(rec.get("scope", ""))
+		if not scope.is_empty():
+			step["idScope"] = scope
+		var key: String = scope + String.chr(0) + str(rec["id"])
+		if not by_id.has(key):
+			by_id[key] = []
+		by_id[key].append({"id": str(rec["id"]), "at": rec["at"], "step": step})
+	for records in by_id.values():
+		if records.size() <= 1:
+			continue
+		records.sort_custom(func(a, b): return int(a["step"].get("temp", 0)) < int(b["step"].get("temp", 0)))
+		var id_str: String = str(records[0]["id"])
+		for idx in range(1, records.size()):
+			var entry: Dictionary = records[idx]
+			entry["step"]["idDuplicate"] = true
+			_push_diag("S010", entry["at"], 'Duplicate _id: "%s": another element, compiled before this one, keeps it' % id_str)
 
 static func _is_valid_element_id(s: String) -> bool:
 	if s.is_empty():

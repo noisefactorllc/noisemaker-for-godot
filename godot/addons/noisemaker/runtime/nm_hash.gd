@@ -115,12 +115,25 @@ static func is_valid_shared_include_path(rel: String) -> bool:
 			return false
 	return true
 
+static func _compare_utf8_bytes(a, b) -> bool:
+	var ab := str(a).to_utf8_buffer()
+	var bb := str(b).to_utf8_buffer()
+	var n: int = mini(ab.size(), bb.size())
+	for i in range(n):
+		if ab[i] != bb[i]:
+			return ab[i] < bb[i]
+	return ab.size() < bb.size()
+
 static func validate_declared_includes(includes) -> Array:
 	var errors: Array = []
+	if includes == null:
+		return errors
 	if not (includes is Array):
 		errors.append("includes must be an array of shared/*.glsl paths")
 		return errors
 	var seen := {}
+	var prev: String = ""
+	var has_prev := false
 	for i in range(includes.size()):
 		var entry = includes[i]
 		if not (entry is String) or not is_valid_shared_include_path(entry):
@@ -128,31 +141,93 @@ static func validate_declared_includes(includes) -> Array:
 			continue
 		if seen.has(entry):
 			errors.append("duplicate shader include path '%s'" % entry)
+		elif has_prev and _compare_utf8_bytes(entry, prev):
+			errors.append("includes must be sorted in UTF-8 byte order ('%s' after '%s')" % [entry, prev])
 		seen[entry] = true
+		prev = entry
+		has_prev = true
 	return errors
 
-static func expand_glsl_includes(src: String, shaders_dir: String, allow_legacy: bool = true) -> Dictionary:
-	return _expand_recursive(src, shaders_dir, allow_legacy, [], 0)
+static func _strip_line_comments_and_track_block(raw_line: String, in_block: bool) -> Dictionary:
+	var code := ""
+	var i := 0
+	var n := raw_line.length()
+	var in_string := false
+	while i < n:
+		if in_block:
+			var end_idx := raw_line.find("*/", i)
+			if end_idx == -1:
+				return {"code": code, "in_block": true}
+			i = end_idx + 2
+			in_block = false
+			continue
+		var ch := raw_line[i]
+		if in_string:
+			code += ch
+			if ch == "\\" and i + 1 < n:
+				code += raw_line[i + 1]
+				i += 2
+				continue
+			if ch == '"':
+				in_string = false
+			i += 1
+			continue
+		if ch == '"':
+			in_string = true
+			code += ch
+			i += 1
+			continue
+		if ch == "/" and i + 1 < n and raw_line[i + 1] == "/":
+			break
+		if ch == "/" and i + 1 < n and raw_line[i + 1] == "*":
+			in_block = true
+			i += 2
+			continue
+		code += ch
+		i += 1
+	return {"code": code, "in_block": in_block}
 
-static func _expand_recursive(src: String, shaders_dir: String, allow_legacy: bool, stack: Array, depth: int) -> Dictionary:
+static func _parse_include_directive(code_trimmed: String) -> Dictionary:
+	var rest := code_trimmed.substr("#include".length()).strip_edges()
+	if not rest.begins_with('"'):
+		return {"ok": false, "error": "malformed #include directive: %s" % code_trimmed}
+	var q2 := rest.find('"', 1)
+	if q2 <= 1:
+		return {"ok": false, "error": "malformed #include directive: %s" % code_trimmed}
+	var trailing := rest.substr(q2 + 1).strip_edges()
+	if not trailing.is_empty():
+		return {"ok": false, "error": "unexpected trailing tokens after #include directive: %s" % code_trimmed}
+	return {"ok": true, "path": rest.substr(1, q2 - 1)}
+
+static func expand_glsl_includes(src: String, shaders_dir: String, allow_legacy: bool = true) -> Dictionary:
+	return _expand_recursive(src, shaders_dir, allow_legacy, [], {}, 0)
+
+static func _expand_recursive(src: String, shaders_dir: String, allow_legacy: bool, stack: Array, seen_in_stage: Dictionary, depth: int) -> Dictionary:
 	if depth > MAX_INCLUDE_DEPTH:
 		return {"ok": false, "error": "shader #include depth exceeds maximum (%d)" % MAX_INCLUDE_DEPTH, "source": "", "included": []}
 	var out_lines := PackedStringArray()
 	var included: Array = []
+	var in_block := false
 	for line in src.split("\n"):
-		var trimmed := line.strip_edges()
-		if trimmed.begins_with("#include"):
-			var q1 := trimmed.find('"')
-			var q2 := trimmed.find('"', q1 + 1) if q1 >= 0 else -1
-			if q1 < 0 or q2 <= q1:
-				return {"ok": false, "error": "malformed #include directive: %s" % trimmed, "source": "", "included": []}
-			var rel := trimmed.substr(q1 + 1, q2 - q1 - 1)
+		var stripped := _strip_line_comments_and_track_block(line, in_block)
+		in_block = stripped["in_block"]
+		var code_trimmed := str(stripped["code"]).strip_edges()
+		if depth > 0 and (code_trimmed == "#version" or code_trimmed.begins_with("#version ") or code_trimmed.begins_with("#version\t")):
+			return {"ok": false, "error": "active #version directive is not allowed in included shader file", "source": "", "included": []}
+		if code_trimmed == "#include" or code_trimmed.begins_with("#include ") or code_trimmed.begins_with("#include\t") or code_trimmed.begins_with('#include"') or code_trimmed.begins_with("#include<"):
+			var parsed := _parse_include_directive(code_trimmed)
+			if not parsed["ok"]:
+				return {"ok": false, "error": parsed["error"], "source": "", "included": []}
+			var rel: String = parsed["path"]
 			var is_shared := is_valid_shared_include_path(rel)
 			var is_legacy := allow_legacy and rel.begins_with(LEGACY_INCLUDE_PREFIX) and rel.ends_with(".glsl") and not rel.contains("..") and not rel.contains("\\")
 			if not is_shared and not is_legacy:
 				return {"ok": false, "error": "disallowed shader #include path '%s'" % rel, "source": "", "included": []}
 			if stack.has(rel):
 				return {"ok": false, "error": "cyclic shader #include detected: '%s'" % rel, "source": "", "included": []}
+			if seen_in_stage.has(rel):
+				return {"ok": false, "error": "duplicate shader #include detected: '%s'" % rel, "source": "", "included": []}
+			seen_in_stage[rel] = true
 			var full_path := shaders_dir + "/" + rel
 			var f := FileAccess.open(full_path, FileAccess.READ)
 			if f == null:
@@ -161,7 +236,7 @@ static func _expand_recursive(src: String, shaders_dir: String, allow_legacy: bo
 			f.close()
 			var next_stack := stack.duplicate()
 			next_stack.append(rel)
-			var sub := _expand_recursive(body, shaders_dir, allow_legacy, next_stack, depth + 1)
+			var sub := _expand_recursive(body, shaders_dir, allow_legacy, next_stack, seen_in_stage, depth + 1)
 			if not sub["ok"]:
 				return sub
 			included.append(rel)
@@ -176,16 +251,28 @@ static func _append_u64be(buf: PackedByteArray, value: int) -> void:
 	for shift in [56, 48, 40, 32, 24, 16, 8, 0]:
 		buf.append((value >> shift) & 0xFF)
 
-# Canonical stage include digest: SHA-256 of "nm-include-v1\0" followed by
-# u64be length-framed (path, body) pairs in sorted path order.
-static func compute_stage_include_digest(include_bodies: Dictionary) -> String:
+# Canonical stage include digest (shaders/src/portable/includes.js computeStageIncludeDigest):
+# SHA-256("nm-include-v1\0" || frame(stage_path) || frame(source_bytes) ||
+#         for dep in utf8_sorted(include_bodies): frame(dep_path) || frame(dep_bytes))
+# where frame(x) = u64be(x.byteLength) || x.
+static func compute_stage_include_digest(stage_path: String, source_bytes: String, include_bodies: Dictionary) -> String:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_SHA256)
 	var header := "nm-include-v1".to_utf8_buffer()
 	header.append(0)
 	ctx.update(header)
+	var sp_bytes := stage_path.to_utf8_buffer()
+	var sp_len := PackedByteArray()
+	_append_u64be(sp_len, sp_bytes.size())
+	ctx.update(sp_len)
+	ctx.update(sp_bytes)
+	var src_bytes := source_bytes.to_utf8_buffer()
+	var src_len := PackedByteArray()
+	_append_u64be(src_len, src_bytes.size())
+	ctx.update(src_len)
+	ctx.update(src_bytes)
 	var keys := include_bodies.keys()
-	keys.sort()
+	keys.sort_custom(_compare_utf8_bytes)
 	for k in keys:
 		var path_bytes := str(k).to_utf8_buffer()
 		var body_bytes := str(include_bodies[k]).to_utf8_buffer()

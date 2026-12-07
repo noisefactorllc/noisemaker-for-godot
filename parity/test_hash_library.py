@@ -14,10 +14,16 @@ REPO = Path(__file__).resolve().parents[1]
 GODOT = Path(os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/Godot"))
 
 
-def expected_stage_digest(include_bodies: dict[str, str]) -> str:
+def expected_stage_digest(stage_path: str, source_bytes: str, include_bodies: dict[str, str]) -> str:
     h = hashlib.sha256()
     h.update(b"nm-include-v1\x00")
-    for k in sorted(include_bodies):
+    spb = stage_path.encode("utf-8")
+    srb = source_bytes.encode("utf-8")
+    h.update(struct.pack(">Q", len(spb)))
+    h.update(spb)
+    h.update(struct.pack(">Q", len(srb)))
+    h.update(srb)
+    for k in sorted(include_bodies, key=lambda s: s.encode("utf-8")):
         kb = k.encode("utf-8")
         vb = include_bodies[k].encode("utf-8")
         h.update(struct.pack(">Q", len(kb)))
@@ -164,47 +170,86 @@ class HashLibraryTests(unittest.TestCase):
 
     def test_include_validation_expansion_and_digest(self):
         hash_body = (REPO / "godot/addons/noisemaker/shaders/shared/hash.glsl").read_text(encoding="utf-8")
-        exp_digest = expected_stage_digest({"shared/hash.glsl": hash_body})
-        script = f"""
-            extends SceneTree
+        stage_path = "shaders/main.frag"
+        stage_src = '#include "shared/hash.glsl"\nvoid main() {}\n'
+        exp_digest = expected_stage_digest(stage_path, stage_src, {"shared/hash.glsl": hash_body})
+        with tempfile.TemporaryDirectory(prefix="nm-godot-inc-") as inc_tmp:
+            shared_dir = Path(inc_tmp) / "shared"
+            shared_dir.mkdir(parents=True)
+            (shared_dir / "hash.glsl").write_text(hash_body, encoding="utf-8")
+            (shared_dir / "a.glsl").write_text('#include "shared/c.glsl"\nfloat fa() { return 1.0; }\n', encoding="utf-8")
+            (shared_dir / "b.glsl").write_text('#include "shared/c.glsl"\nfloat fb() { return 2.0; }\n', encoding="utf-8")
+            (shared_dir / "c.glsl").write_text("float fc() { return 3.0; }\n", encoding="utf-8")
+            (shared_dir / "ver.glsl").write_text("#version 450\nfloat fv() { return 4.0; }\n", encoding="utf-8")
+            script = f"""
+                extends SceneTree
 
-            const NMHash := preload("res://addons/noisemaker/runtime/nm_hash.gd")
+                const NMHash := preload("res://addons/noisemaker/runtime/nm_hash.gd")
 
-            func _init() -> void:
-                if NMHash.validate_declared_includes(["shared/hash.glsl"]).size() != 0:
-                    print("INC_TEST: valid path rejected")
-                    quit(1)
-                    return
-                if NMHash.validate_declared_includes(["../escape.glsl"]).size() == 0:
-                    print("INC_TEST: traversal accepted")
-                    quit(1)
-                    return
-                if NMHash.validate_declared_includes(["shared/hash.glsl", "shared/hash.glsl"]).size() == 0:
-                    print("INC_TEST: duplicate accepted")
-                    quit(1)
-                    return
-                var ok_res := NMHash.expand_glsl_includes('#include "shared/hash.glsl"\\nvoid main() {{}}', "res://addons/noisemaker/shaders", true)
-                if not ok_res["ok"] or not str(ok_res["source"]).contains("nm_hash_u32"):
-                    print("INC_TEST: expansion failed ", ok_res)
-                    quit(1)
-                    return
-                var bad_res := NMHash.expand_glsl_includes('#include "../secret.glsl"\\n', "res://addons/noisemaker/shaders", true)
-                if bad_res["ok"]:
-                    print("INC_TEST: bad include accepted")
-                    quit(1)
-                    return
-                var hash_src := FileAccess.get_file_as_string("res://addons/noisemaker/shaders/shared/hash.glsl")
-                var digest := NMHash.compute_stage_include_digest({{"shared/hash.glsl": hash_src}})
-                if digest != "{exp_digest}":
-                    print("INC_TEST: digest mismatch got=", digest)
-                    quit(1)
-                    return
-                print("INCLUDE_TEST: PASS")
-                quit(0)
-        """
-        result = self._run_godot_script(script)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("INCLUDE_TEST: PASS", result.stdout)
+                func _init() -> void:
+                    if NMHash.validate_declared_includes(["shared/hash.glsl"]).size() != 0:
+                        print("INC_TEST: valid path rejected")
+                        quit(1)
+                        return
+                    if NMHash.validate_declared_includes(["../escape.glsl"]).size() == 0:
+                        print("INC_TEST: traversal accepted")
+                        quit(1)
+                        return
+                    if NMHash.validate_declared_includes(["shared/hash.glsl", "shared/hash.glsl"]).size() == 0:
+                        print("INC_TEST: duplicate accepted")
+                        quit(1)
+                        return
+                    if NMHash.validate_declared_includes(["shared/z.glsl", "shared/a.glsl"]).size() == 0:
+                        print("INC_TEST: unsorted includes accepted")
+                        quit(1)
+                        return
+                    var ok_res := NMHash.expand_glsl_includes('/* #include "shared/nope.glsl" */\\n// #include "shared/nope2.glsl"\\n#include "shared/hash.glsl"\\nvoid main() {{}}', "res://addons/noisemaker/shaders", true)
+                    if not ok_res["ok"] or not str(ok_res["source"]).contains("nm_hash_u32"):
+                        print("INC_TEST: expansion failed ", ok_res)
+                        quit(1)
+                        return
+                    var block_multi := NMHash.expand_glsl_includes('/*\\n#include "shared/nope.glsl"\\n*/\\nvoid main() {{}}', "res://addons/noisemaker/shaders", true)
+                    if not block_multi["ok"]:
+                        print("INC_TEST: multiline block comment include not ignored ", block_multi)
+                        quit(1)
+                        return
+                    var bad_res := NMHash.expand_glsl_includes('#include "../secret.glsl"\\n', "res://addons/noisemaker/shaders", true)
+                    if bad_res["ok"]:
+                        print("INC_TEST: bad include accepted")
+                        quit(1)
+                        return
+                    var trail_res := NMHash.expand_glsl_includes('#include "shared/hash.glsl" extra\\n', "res://addons/noisemaker/shaders", true)
+                    if trail_res["ok"]:
+                        print("INC_TEST: trailing token accepted")
+                        quit(1)
+                        return
+                    var dup_res := NMHash.expand_glsl_includes('#include "shared/hash.glsl"\\n#include "shared/hash.glsl"\\n', "res://addons/noisemaker/shaders", true)
+                    if dup_res["ok"]:
+                        print("INC_TEST: duplicate include accepted")
+                        quit(1)
+                        return
+                    var diamond_res := NMHash.expand_glsl_includes('#include "shared/a.glsl"\\n#include "shared/b.glsl"\\n', "{inc_tmp}", false)
+                    if diamond_res["ok"]:
+                        print("INC_TEST: diamond include accepted")
+                        quit(1)
+                        return
+                    var ver_res := NMHash.expand_glsl_includes('#include "shared/ver.glsl"\\n', "{inc_tmp}", false)
+                    if ver_res["ok"]:
+                        print("INC_TEST: active #version in include accepted")
+                        quit(1)
+                        return
+                    var hash_src := FileAccess.get_file_as_string("res://addons/noisemaker/shaders/shared/hash.glsl")
+                    var digest := NMHash.compute_stage_include_digest("{stage_path}", '#include "shared/hash.glsl"\\nvoid main() {{}}\\n', {{"shared/hash.glsl": hash_src}})
+                    if digest != "{exp_digest}":
+                        print("INC_TEST: digest mismatch got=", digest, " exp={exp_digest}")
+                        quit(1)
+                        return
+                    print("INCLUDE_TEST: PASS")
+                    quit(0)
+            """
+            result = self._run_godot_script(script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("INCLUDE_TEST: PASS", result.stdout)
 
 
 if __name__ == "__main__":

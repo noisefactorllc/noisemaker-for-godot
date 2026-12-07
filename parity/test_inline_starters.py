@@ -43,7 +43,7 @@ class InlineStartersTests(unittest.TestCase):
                 var reg := EffectRegistry.new()
                 reg.load_all()
 
-                reg.register_portable_effect({
+                reg._register_effect({
                     "name": "starterTwoSurf", "func": "starterTwoSurf", "namespace": "user", "starter": true,
                     "globals": {
                         "firstTex": {"type": "surface", "default": "none", "colorModeUniform": "firstActive"},
@@ -53,7 +53,7 @@ class InlineStartersTests(unittest.TestCase):
                         {"name": "p", "program": "main", "inputs": {"a": "firstTex", "b": "secondTex"}, "outputs": {"fragColor": "outputTex"}},
                     ],
                 })
-                reg.register_portable_effect({
+                reg._register_effect({
                     "name": "starterNoSurf", "func": "starterNoSurf", "namespace": "user", "starter": true,
                     "globals": {},
                     "passes": [{"name": "p", "program": "main", "inputs": {}, "outputs": {"fragColor": "outputTex"}}],

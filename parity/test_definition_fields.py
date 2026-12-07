@@ -59,11 +59,19 @@ class DefinitionFieldsTests(unittest.TestCase):
                 var reg := EffectRegistry.new()
                 reg.load_all()
 
-                var ok_res := reg.register_portable_effect(_make_v2("v2Valid"))
-                if not ok_res["ok"]:
-                    print("FAIL valid v2 ", ok_res)
+                if reg.has_method("register_portable_effect"):
+                    print("FAIL unexpected register_portable_effect public API")
                     quit(1); return
-                var def: Dictionary = ok_res["definition"]
+
+                var valid_def := _make_v2("v2Valid")
+                if not EffectRegistry.validate_definition_fields(valid_def).is_empty():
+                    print("FAIL valid v2 ", EffectRegistry.validate_definition_fields(valid_def))
+                    quit(1); return
+                reg._register_effect(valid_def)
+                var def = reg.get_effect("user.v2Valid")
+                if def == null:
+                    print("FAIL _register_effect did not register valid v2")
+                    quit(1); return
                 if EffectRegistry.effective_loop_level(def) != "exact" or EffectRegistry.effective_loop_level({}) != "noise":
                     print("FAIL loopLevel")
                     quit(1); return
@@ -74,7 +82,7 @@ class DefinitionFieldsTests(unittest.TestCase):
                     print("FAIL named passes normalization")
                     quit(1); return
 
-                # Unsupported versions / format / fields must fail closed
+                # Unsupported versions / format / fields must fail closed at _register_effect
                 var bad := [
                     _make_v2("badV3", {"version": 3}),
                     _make_v2("badV1", {"version": 1}),
@@ -90,9 +98,10 @@ class DefinitionFieldsTests(unittest.TestCase):
                     _make_v2("badUnsetVal", {"globals": {"x": {"type": "surface", "default": "none", "unset": "bad"}}}),
                 ]
                 for b in bad:
-                    var res := reg.register_portable_effect(b)
-                    if res["ok"] or reg.get_effect("user." + str(b["func"])) != null:
-                        print("FAIL expected refusal for ", b["func"], " res=", res)
+                    var err := EffectRegistry.validate_definition_fields(b)
+                    reg._register_effect(b)
+                    if err.is_empty() or reg.get_effect("user." + str(b["func"])) != null:
+                        print("FAIL expected refusal for ", b["func"], " err=", err)
                         quit(1); return
 
                 print("DEFINITION_FIELDS: PASS")
