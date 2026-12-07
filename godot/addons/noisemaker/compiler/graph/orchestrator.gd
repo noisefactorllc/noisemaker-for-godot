@@ -71,6 +71,8 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 		"textures": textures,
 		"renderSurface": expanded["renderSurface"],
 	}
+	if validated.has("shaders"):
+		graph["shaders"] = validated["shaders"]
 	return _normalize_graph(graph)
 
 # ---------------------------------------------------------------- diagnostic rejection
@@ -178,7 +180,7 @@ func _normalize_graph(graph: Dictionary) -> Dictionary:
 	var norm_passes: Array = []
 	for p in graph.get("passes", []):
 		norm_passes.push_back(_normalize_pass(p, programs, define_map))
-	return {
+	var normalized := {
 		"id": graph["id"],
 		"source": graph["source"],
 		"renderSurface": graph.get("renderSurface"),
@@ -187,6 +189,9 @@ func _normalize_graph(graph: Dictionary) -> Dictionary:
 		"textures": graph.get("textures", {}),
 		"programs": _normalize_programs(programs),
 	}
+	if graph.has("shaders"):
+		normalized["shaders"] = graph["shaders"]
+	return normalized
 
 func _derive_prog_name(p: Dictionary) -> String:
 	var raw = p.get("program")

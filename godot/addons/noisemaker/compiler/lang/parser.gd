@@ -21,6 +21,7 @@ extends RefCounted
 const Token := preload("res://addons/noisemaker/compiler/lang/token.gd")
 const Tags := preload("res://addons/noisemaker/compiler/lang/tags.gd")
 const Diagnostics := preload("res://addons/noisemaker/compiler/lang/diagnostics.gd")
+const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
 
 # Token types that can begin an expression (reference exprStartTokens).
 const EXPR_START := [
@@ -50,6 +51,7 @@ var _err: bool
 var options: Dictionary = {}
 var strict_subchain_arguments: bool = false
 var programSearchOrder            # null until a search directive is parsed
+var programShaders                # null until a shaders directive is parsed
 var programNamespace: Dictionary  # {imports:[], default:null}
 var last_diagnostic = null
 var last_error: String = ""
@@ -76,6 +78,7 @@ func parse_tokens(toks: Array, opts: Dictionary = {}) -> Dictionary:
 	_last_diagnostic = null
 	_last_error = ""
 	programSearchOrder = null
+	programShaders = null
 	programNamespace = {"imports": [], "default": null}
 	return _parse_program()
 
@@ -468,6 +471,16 @@ func _parse_program() -> Dictionary:
 			if leading_comments.size() > 0:
 				trailing_comments.append_array(leading_comments)
 			break
+		if _is_shaders_directive_start():
+			if programSearchOrder != null or plans.size() or vars.size() or render:
+				var t = _peek()
+				var msg := "'shaders' directive must appear before 'search' and all statements %s" % [_format_coords(t)]
+				_record_diagnostic("P014", msg, t)
+				break
+			_parse_shaders_directive()
+			if _err:
+				break
+			continue
 		if _peek().type == "SEARCH":
 			if plans.size() or vars.size() or render:
 				var t = _peek()
@@ -515,6 +528,8 @@ func _parse_program() -> Dictionary:
 			_record_diagnostic("P004", msg, eof)
 
 	var program := {"type": "Program", "plans": plans, "render": render}
+	if programShaders != null:
+		program["shaders"] = programShaders
 	if vars.size():
 		program["vars"] = vars
 	if trailing_comments.size():
@@ -527,6 +542,90 @@ func _parse_program() -> Dictionary:
 		"searchOrder": search_order,
 	}.duplicate(true)
 	return program
+
+func _is_shaders_directive_start() -> bool:
+	var tok = _peek()
+	if _get_token_prop(tok, "type", "") != "IDENT" or str(_get_token_prop(tok, "lexeme", "")) != "shaders":
+		return false
+	var next_type := _type_at(current + 1)
+	if next_type == "LPAREN" or next_type == "DOT":
+		return false
+	return true
+
+static func _tokens_adjacent_same_line(prev_tok, next_tok) -> bool:
+	var p_line = _get_token_prop(prev_tok, "line", null)
+	var n_line = _get_token_prop(next_tok, "line", null)
+	if p_line == null or n_line == null or int(p_line) != int(n_line):
+		return false
+	var p_col = _get_token_prop(prev_tok, "col", null)
+	var n_col = _get_token_prop(next_tok, "col", null)
+	var p_lex := str(_get_token_prop(prev_tok, "lexeme", ""))
+	if p_col == null or n_col == null:
+		return false
+	return int(p_col) + p_lex.length() == int(n_col)
+
+func _parse_shaders_directive() -> void:
+	var kw = _advance()  # consume 'shaders'
+	if programShaders != null:
+		_record_diagnostic("P014", "Only one 'shaders' directive is allowed per program %s" % [_format_coords(kw)], kw)
+		return
+	var kw_line = _get_token_prop(kw, "line", null)
+	var first = _peek()
+	var first_type: String = str(_get_token_prop(first, "type", ""))
+	var first_line = _get_token_prop(first, "line", null)
+	if first_type == "EOF" or first_type == "SEMICOLON" or (kw_line != null and first_line != null and int(first_line) != int(kw_line)):
+		_record_diagnostic("P014", "Expected shaders edition version on same line as 'shaders' %s" % [_format_coords(first)], first)
+		return
+	if first_type != "NUMBER":
+		_record_diagnostic("P014", "Expected numeric shaders version after 'shaders' %s" % [_format_coords(first)], first)
+		return
+	var prev_tok = _advance()
+	var raw := str(_get_token_prop(prev_tok, "lexeme", ""))
+	while true:
+		var nxt = _peek()
+		var nxt_type: String = str(_get_token_prop(nxt, "type", ""))
+		var nxt_lex: String = str(_get_token_prop(nxt, "lexeme", ""))
+		if nxt_type == "DOT":
+			if not _tokens_adjacent_same_line(prev_tok, nxt):
+				_record_diagnostic("P014", "Unexpected whitespace in shaders version %s" % [_format_coords(nxt)], nxt)
+				return
+			_advance()
+			var seg_tok = _peek()
+			if str(_get_token_prop(seg_tok, "type", "")) != "NUMBER" or not _tokens_adjacent_same_line(nxt, seg_tok):
+				_record_diagnostic("P014", "Malformed shaders version segment %s" % [_format_coords(seg_tok)], seg_tok)
+				return
+			prev_tok = _advance()
+			raw += "." + str(_get_token_prop(prev_tok, "lexeme", ""))
+		elif nxt_type == "NUMBER" and nxt_lex.begins_with("."):
+			if not _tokens_adjacent_same_line(prev_tok, nxt):
+				_record_diagnostic("P014", "Unexpected whitespace in shaders version %s" % [_format_coords(nxt)], nxt)
+				return
+			prev_tok = _advance()
+			raw += nxt_lex
+		else:
+			break
+	# Reject unexpected trailing tokens on the same line (except semicolon/comment/EOF).
+	var after = _peek()
+	var after_type: String = str(_get_token_prop(after, "type", ""))
+	var after_line = _get_token_prop(after, "line", null)
+	if after_type != "EOF" and after_type != "SEMICOLON" and after_type != "COMMENT" and kw_line != null and after_line != null and int(after_line) == int(kw_line):
+		_record_diagnostic("P014", "Unexpected token '%s' after shaders version %s" % [str(_get_token_prop(after, "lexeme", "")), _format_coords(after)], after)
+		return
+	var parsed := ShadersPragma.parse_shaders_edition(raw)
+	if not parsed.get("ok", false):
+		_record_diagnostic("P014", "%s %s" % [str(parsed.get("error", "Invalid shaders directive")), _format_coords(first)], first)
+		return
+	var entry := {
+		"raw": parsed["raw"],
+		"major": parsed["major"],
+		"precision": parsed["precision"],
+		"cdnPrefix": parsed["cdnPrefix"],
+	}
+	if parsed.has("minor"):
+		entry["minor"] = parsed["minor"]
+	if parsed.has("patch"):
+		entry["patch"] = parsed["patch"]
+	programShaders = entry
 
 func _parse_search_directive() -> void:
 	if programSearchOrder != null:

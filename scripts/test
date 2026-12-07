@@ -46,9 +46,17 @@ GODOT_HEADLESS=(
 	parity.test_capture_quantization
 	parity.test_compile_diagnostics
 	parity.test_compiler_automation
+	parity.test_definition_fields
+	parity.test_discrete_int
 	parity.test_frame_export.FrameExportTests.test_sink_manager_and_bounded_queue_contracts
+	parity.test_hash_library
+	parity.test_inline_starters
+	parity.test_input_aliases
 	parity.test_lifecycle.HeadlessLifecycleTests
+	parity.test_particle_surfaces
 	parity.test_runtime_contract
+	parity.test_shaders_pragma
+	parity.test_state_scope
 )
 GODOT_WINDOWED=(
 	parity.test_device_limits

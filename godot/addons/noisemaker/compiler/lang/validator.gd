@@ -27,7 +27,7 @@ const ALLOWED_STRING_PARAMS := [
 	"midi.name", "midi.id", "audio.name", "audio.id",
 ]
 const STATE_SURFACES := ["time", "frame", "mouse", "resolution", "seed", "a"]
-const ALIAS_EOL_DATE := "2027-06-01"
+const ALIAS_EOL_DATE := "2028-06-01"
 const STATE_VALUES := ["time", "frame", "mouse", "resolution", "seed", "a", "u1", "u2", "u3", "u4", "s1", "s2", "b1", "b2", "a1", "a2", "deltaTime"]
 const SURFACE_PASSTHROUGH_CALLS := ["read"]
 const AUTOMATION_FIELDS := {
@@ -38,7 +38,9 @@ const AUTOMATION_FIELDS := {
 const MAX_AUTOMATION_DEPTH := 8
 
 const Diagnostics := preload("res://addons/noisemaker/compiler/lang/diagnostics.gd")
+const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
 const EnumPaths := preload("res://addons/noisemaker/compiler/lang/enum_paths.gd")
+const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
 
 var reg                          # EffectRegistry
 var _diagnostics: Array
@@ -52,6 +54,7 @@ var _top_level_vars: Array       # ast.vars, declared in statement order
 var _next_var: int               # index of the first not-yet-declared let
 var _pending_lets: Dictionary    # names of the lets that come after the current statement
 var _reads_before_let: Dictionary  # Ident positions that already have their read-before-let S003
+var _program_shaders = null        # shaders pragma metadata if present on AST
 
 func _init(registry) -> void:
 	reg = registry
@@ -67,6 +70,7 @@ func validate(ast: Dictionary) -> Dictionary:
 	_next_var = 0
 	_pending_lets = {}
 	_reads_before_let = {}
+	_program_shaders = ast.get("shaders")
 	_enums_project = reg.enums.project()
 	_enums_std = reg.enums.std()
 
@@ -102,6 +106,8 @@ func validate(ast: Dictionary) -> Dictionary:
 		"vars": (ast.get("vars", []) if ast.get("vars") is Array else []),
 		"searchNamespaces": _program_search_order,
 	}
+	if _program_shaders != null:
+		result["shaders"] = _program_shaders
 	if ast.has("trailingComments"):
 		result["trailingComments"] = ast["trailingComments"]
 	return result
@@ -752,16 +758,22 @@ func _process_chain(calls, input, chain: Array, states: Array, write_name, allow
 			_push_diag("S005", original)
 			continue
 		var starter_has_input = is_starter and current != null
-		var from_input = null if starter_has_input else current
-		if starter_has_input:
+		var legacy_1x := ShadersPragma.is_legacy_1x_edition({"shaders": _program_shaders})
+		var from_input = null if (starter_has_input and legacy_1x) else current
+		if starter_has_input and legacy_1x:
 			_push_diag("S005", original)
 
 		var resolved = _resolve_args(call, original, spec, op_name, chain, states, write_name)
 		var args: Dictionary = resolved["args"]
 		var arg_sources = resolved["argSources"]
+		var authored_inputs: Array = resolved["authoredInputs"]
 
 		var idx := _temp_index; _temp_index += 1
 		var step := {"op": op_name, "args": args, "from": from_input, "temp": idx}
+		if starter_has_input and not legacy_1x:
+			step["inlineStarter"] = true
+			if authored_inputs.size() > 0:
+				step["authoredInputs"] = authored_inputs
 		var nsnap = _build_namespace_snapshot(call.get("namespace"))
 		if nsnap != null:
 			step["namespace"] = nsnap
@@ -921,13 +933,52 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 			args["_skip"] = false
 		seen["_skip"] = true
 
+	# _id meta-argument (2.x element state identity)
+	if kw != null and kw.has("_id"):
+		var id_node = kw["_id"]
+		if id_node is Dictionary and id_node.get("type") == "String":
+			var id_val := str(id_node.get("value", ""))
+			if _is_valid_element_id(id_val):
+				args["_id"] = id_val
+			else:
+				_push_diag("S001", id_node, "Invalid _id '%s' for %s() (must match [A-Za-z][A-Za-z0-9_]*)" % [id_val, call.get("name")])
+		else:
+			_push_diag("S001", id_node, "_id for %s() must be a quoted string identifier" % [call.get("name")])
+		seen["_id"] = true
+
+	# Collect authored input-texture parameter names (surface/volume/geometry) for inline starter binding.
+	var authored_inputs: Array = []
+	var pos_count: int = call.get("args", []).size() if call.get("args") is Array else 0
+	for si in range(spec_args.size()):
+		var sdef = spec_args[si]
+		if not (sdef is Dictionary):
+			continue
+		var stype = sdef.get("type")
+		if stype != "surface" and stype != "volume" and stype != "geometry":
+			continue
+		var sname = sdef.get("name")
+		if (kw != null and kw.has(sname)) or si < pos_count:
+			authored_inputs.append(sname)
+
 	# unknown kwargs
 	if kw != null:
 		for key in kw.keys():
 			if not seen.has(key):
 				_push_diag("S001", kw[key], "Unknown argument '%s' for %s()" % [key, call.get("name")])
 
-	return {"args": args, "argSources": arg_sources}
+	return {"args": args, "argSources": arg_sources, "authoredInputs": authored_inputs}
+
+static func _is_valid_element_id(s: String) -> bool:
+	if s.is_empty():
+		return false
+	var c0 := s[0]
+	if not ((c0 >= "a" and c0 <= "z") or (c0 >= "A" and c0 <= "Z")):
+		return false
+	for idx in range(1, s.length()):
+		var c := s[idx]
+		if not ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"):
+			return false
+	return true
 
 func _spec_name(spec_args: Array, i: int):
 	if i < spec_args.size() and spec_args[i] is Dictionary:
@@ -1131,7 +1182,24 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 		_push_diag("S001", node, "String literal not allowed for numeric parameter '%s' - strings are only valid for type: \"string\" parameters" % [dname])
 		return def.get("default")
 	if node is Dictionary and (node.get("type") == "Number" or node.get("type") == "Boolean"):
-		var value = (1 if node.get("value") else 0) if node.get("type") == "Boolean" else node.get("value")
+		var raw_val = (1 if node.get("value") else 0) if node.get("type") == "Boolean" else node.get("value")
+		if def.get("type") == "int":
+			var coerced := DiscreteInt.coerce_discrete_int(raw_val, def.get("min"), def.get("max"))
+			if not coerced["ok"]:
+				var detail: String
+				if coerced["reason"] == "non-finite":
+					detail = "Integer parameter '%s' in %s() requires a finite number (got %s)" % [dname, call.get("name"), str(raw_val)]
+				else:
+					detail = "Integer parameter '%s' in %s() must round to an exact integer within |value| < %d (got %s)" % [dname, call.get("name"), DiscreteInt.DISCRETE_INT_LIMIT, str(raw_val)]
+				_push_diag("S016", node, detail)
+				return def.get("default")
+			if coerced["out_of_range"]:
+				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(coerced["rounded"]), str(coerced["value"])])
+			var int_val = coerced["value"]
+			if node.has("_varRef"):
+				int_val = {"_varRef": node["_varRef"], "value": int_val}
+			return int_val
+		var value = raw_val
 		var clamped = _clamp(value, def.get("min"), def.get("max"))
 		if clamped != value:
 			_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(value), str(clamped)])

@@ -26,6 +26,7 @@ const _TABLE := {
 	"P008": ["Unknown subchain argument key", "warning", "parser"],
 	"P009": ["Duplicate subchain argument key", "warning", "parser"],
 	"P010": ["Missing ',' between subchain arguments", "warning", "parser"],
+	"P014": ["Invalid shaders directive", "error", "parser"],
 	"S001": ["Unknown identifier", "error", "semantic"],
 	"S002": ["Argument out of range", "warning", "semantic"],
 	"S003": ["Variable used before assignment", "error", "semantic"],
@@ -34,6 +35,7 @@ const _TABLE := {
 	"S006": ["Starter chain missing write() call", "error", "semantic"],
 	"S007": ["Deprecated parameter alias", "warning", "semantic"],
 	"S008": ["Deprecated effect", "warning", "semantic"],
+	"S016": ["Integer value out of exact f32 range", "error", "semantic"],
 	"R001": ["Runtime error", "error", "runtime"],
 }
 
