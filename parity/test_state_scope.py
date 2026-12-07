@@ -128,7 +128,7 @@ class StateScopeTests(unittest.TestCase):
                     quit(1); return
 
                 # Particle pipeline fallback shares xyz/vel/rgba while isolating private flow base_color and trail
-                var e_pts := _expand("search synth, render, points\\nsolid().pointsEmit().flow().flow().pointsRender().pointsRender().write(o0)\\nrender(o0)", reg)
+                var e_pts := _expand("search synth, render, points\\nnoise().pointsEmit().flow().flow().pointsRender().pointsRender().write(o0)\\nrender(o0)", reg)
                 if e_pts.has("_diag"):
                     print("FAIL e_pts diags ", e_pts["_diag"])
                     quit(1); return
