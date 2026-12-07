@@ -49,6 +49,7 @@ class WindowedStepTests(unittest.TestCase):
         self.assertIn("  parity:", text.splitlines(), "export-kit.yml has no parity job")
         self.parity = job(text, "parity")
         self.dispatch = job(text, "dispatch")
+        self.dispatch_2x = job(text, "dispatch-2x")
         self.steps = steps(self.parity)
         self.windowed = [step for step in self.steps if "scripts/test --godot-windowed" in step]
 
@@ -72,6 +73,11 @@ class WindowedStepTests(unittest.TestCase):
 
     def test_the_kit_dispatch_waits_for_the_parity_job(self):
         needs = [line.strip() for line in self.dispatch if line.startswith("    needs:")]
+        self.assertEqual(len(needs), 1)
+        self.assertRegex(needs[0], r"^needs: (parity|\[([^\]]*,\s*)?parity(\s*,[^\]]*)?\])$")
+
+    def test_the_2x_kit_dispatch_waits_for_the_parity_job(self):
+        needs = [line.strip() for line in self.dispatch_2x if line.startswith("    needs:")]
         self.assertEqual(len(needs), 1)
         self.assertRegex(needs[0], r"^needs: (parity|\[([^\]]*,\s*)?parity(\s*,[^\]]*)?\])$")
 
