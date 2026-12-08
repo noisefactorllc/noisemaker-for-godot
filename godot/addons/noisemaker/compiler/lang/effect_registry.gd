@@ -323,6 +323,263 @@ func _register_effect(def: Dictionary) -> void:
 		if not defs.is_empty():
 			_define_map[ns + "." + fn] = defs
 
+const _RADIUS_PX_KEYS := ["px", "renderScale"]
+const _RADIUS_PARAM_KEYS := ["param", "scale", "add", "min", "max", "abs", "renderScale"]
+const _RADIUS_COMBINE_KEYS := ["max", "sum", "prod"]
+
+static func _validate_sampling_radius(spec, globals, base_path: String = "samplingRadius", depth: int = 0) -> String:
+	if depth > 8:
+		return "%s exceeds maximum nesting depth" % base_path
+	if typeof(spec) != TYPE_BOOL and _is_finite_num(spec):
+		if float(spec) < 0.0:
+			return "%s must be a non-negative finite number" % base_path
+		return ""
+	if not (spec is Dictionary):
+		return "%s must be a non-negative number or a radius expression object" % base_path
+	var keys: Array = spec.keys()
+	if keys.is_empty():
+		return "%s must not be empty" % base_path
+	var has_px: bool = spec.has("px")
+	var has_param: bool = spec.has("param")
+	var combine_key: String = ""
+	if not has_px and not has_param:
+		for k in keys:
+			if _RADIUS_COMBINE_KEYS.has(k):
+				combine_key = str(k)
+				break
+	var form_count: int = (1 if has_px else 0) + (1 if has_param else 0) + (1 if not combine_key.is_empty() else 0)
+	if form_count != 1:
+		return "%s must specify exactly one of px, param, max, sum, or prod" % base_path
+	if has_px:
+		for k in keys:
+			if not _RADIUS_PX_KEYS.has(k):
+				return "%s.%s is not a recognized pixel-radius field" % [base_path, str(k)]
+		var px_v = spec["px"]
+		if typeof(px_v) == TYPE_BOOL or not _is_finite_num(px_v) or float(px_v) < 0.0:
+			return "%s.px must be a non-negative finite number" % base_path
+		if spec.has("renderScale") and typeof(spec["renderScale"]) != TYPE_BOOL:
+			return "%s.renderScale must be a boolean" % base_path
+		return ""
+	if has_param:
+		for k in keys:
+			if not _RADIUS_PARAM_KEYS.has(k):
+				return "%s.%s is not a recognized parameter-radius field" % [base_path, str(k)]
+		var pname = spec["param"]
+		if not (pname is String) or pname.is_empty():
+			return "%s.param must be a non-empty parameter name" % base_path
+		if globals is Dictionary and not globals.has(pname):
+			return "%s.param names '%s', which is not declared in globals" % [base_path, pname]
+		for num_key in ["scale", "add", "min", "max"]:
+			if spec.has(num_key):
+				var nv = spec[num_key]
+				if typeof(nv) == TYPE_BOOL or not _is_finite_num(nv):
+					return "%s.%s must be a finite number" % [base_path, num_key]
+		if spec.has("min") and float(spec["min"]) < 0.0:
+			return "%s.min must be non-negative" % base_path
+		if spec.has("max") and float(spec["max"]) < 0.0:
+			return "%s.max must be non-negative" % base_path
+		if spec.has("min") and spec.has("max") and float(spec["min"]) > float(spec["max"]):
+			return "%s.min must not exceed max" % base_path
+		for bool_key in ["abs", "renderScale"]:
+			if spec.has(bool_key) and typeof(spec[bool_key]) != TYPE_BOOL:
+				return "%s.%s must be a boolean" % [base_path, bool_key]
+		return ""
+	for k in keys:
+		if str(k) != combine_key:
+			return "%s.%s is not allowed alongside '%s'" % [base_path, str(k), combine_key]
+	var items = spec[combine_key]
+	if not (items is Array) or items.is_empty():
+		return "%s.%s must be a non-empty array of radius expressions" % [base_path, combine_key]
+	for i in range(items.size()):
+		var err := _validate_sampling_radius(items[i], globals, "%s.%s.%d" % [base_path, combine_key, i], depth + 1)
+		if not err.is_empty():
+			return err
+	return ""
+
+static func _dim_specs_equal(a, b) -> bool:
+	var na = "screen" if (a is String and (a == "full" or a == "100%")) else a
+	var nb = "screen" if (b is String and (b == "full" or b == "100%")) else b
+	if typeof(na) == typeof(nb) and na == nb and not (na is Dictionary):
+		return true
+	if not (na is Dictionary) or not (nb is Dictionary):
+		return false
+	var ka: Array = []
+	for k in na:
+		if na[k] != null:
+			ka.append(k)
+	var kb: Array = []
+	for k in nb:
+		if nb[k] != null:
+			kb.append(k)
+	ka.sort()
+	kb.sort()
+	if ka != kb:
+		return false
+	for k in ka:
+		if not _dim_specs_equal(na[k], nb[k]):
+			return false
+	return true
+
+static func _viewport_covers_outputs(p: Dictionary, textures: Dictionary) -> bool:
+	var viewport = p.get("viewport")
+	if viewport == null or (viewport is bool and not viewport):
+		return true
+	if viewport is String:
+		return viewport == "screen" or viewport == "full" or viewport == "100%"
+	if not (viewport is Dictionary):
+		return false
+	if float(viewport.get("x", 0)) != 0.0 or float(viewport.get("y", 0)) != 0.0:
+		return false
+	var w_spec = viewport.get("width", viewport.get("w"))
+	var h_spec = viewport.get("height", viewport.get("h"))
+	if w_spec == null or h_spec == null:
+		return false
+	var outs = p.get("outputs", p.get("storageTextures", {}))
+	if not (outs is Dictionary) or outs.is_empty():
+		return false
+	for oid in outs.values():
+		if not (oid is String):
+			return false
+		var spec = textures.get(oid)
+		if not (spec is Dictionary):
+			if not (_dim_specs_equal(w_spec, "screen") and _dim_specs_equal(h_spec, "screen")):
+				return false
+		else:
+			if not (_dim_specs_equal(spec.get("width"), w_spec) and _dim_specs_equal(spec.get("height"), h_spec)):
+				return false
+	return true
+
+static func _is_truthy(v) -> bool:
+	if v == null:
+		return false
+	if v is bool:
+		return v
+	if v is int:
+		return v != 0
+	if v is float:
+		return v != 0.0 and not is_nan(v)
+	if v is String:
+		return not v.is_empty()
+	if v is Array:
+		return not v.is_empty()
+	if v is Dictionary:
+		return not v.is_empty()
+	return true
+
+static func _infer_effect_tiling_restrictions(def: Dictionary) -> Array:
+	var reasons: Array = []
+	var all_textures: Dictionary = {}
+	for tkey in ["textures", "textures3d"]:
+		var tmap = def.get(tkey)
+		if tmap is Dictionary:
+			for tn in tmap:
+				all_textures[tn] = tmap[tn]
+	for tn in all_textures:
+		var spec = all_textures[tn]
+		if spec is Dictionary and typeof(spec.get("persistent")) == TYPE_BOOL and spec["persistent"] == true:
+			reasons.append("declares persistent texture '%s'" % str(tn))
+	var ext_mesh = def.get("externalMesh")
+	if ext_mesh is String and not ext_mesh.is_empty():
+		reasons.append("reads host-filled mesh geometry ('%s')" % ext_mesh)
+	var passes: Array = []
+	var raw_passes = def.get("passes")
+	if raw_passes is Array:
+		passes = raw_passes
+	elif raw_passes is Dictionary:
+		for pk in raw_passes:
+			var pb = raw_passes[pk]
+			if pb is Dictionary:
+				var item: Dictionary = pb.duplicate()
+				item["name"] = pk
+				passes.append(item)
+	var global_refs: Dictionary = {}
+	for tn in all_textures:
+		if tn is String and tn.begins_with("global_"):
+			global_refs[tn] = true
+	var feedback_inputs: Dictionary = {}
+	var scatter_modes: Dictionary = {}
+	var reads: Array = []
+	var writes: Array = []
+	var definite: Array = []
+	for p in passes:
+		if not (p is Dictionary):
+			reads.append({})
+			writes.append([])
+			definite.append(true)
+			continue
+		for field in ["inputs", "outputs", "storageTextures"]:
+			var m = p.get(field)
+			if m is Dictionary:
+				for ref in m.values():
+					if ref is String and ref.begins_with("global_"):
+						global_refs[ref] = true
+		var dm = p.get("drawMode")
+		if dm is String and not dm.is_empty() and dm != "quad":
+			scatter_modes[dm] = true
+		var pin = p.get("inputs")
+		if pin is Dictionary:
+			for ref in pin.values():
+				if ref == "feedback" or ref == "selfTex":
+					feedback_inputs[ref] = true
+		var pout = p.get("outputs")
+		if pout is Dictionary:
+			for ref in pout.values():
+				if ref is String and ref.begins_with("feedback_"):
+					feedback_inputs[ref] = true
+		var pass_outs: Array = []
+		var seen_out: Dictionary = {}
+		for field in ["outputs", "storageTextures"]:
+			var m = p.get(field)
+			if m is Dictionary:
+				for ref in m.values():
+					if ref is String and not seen_out.has(ref):
+						seen_out[ref] = true
+						pass_outs.append(ref)
+		var pass_ins: Dictionary = {}
+		if pin is Dictionary:
+			for ref in pin.values():
+				if ref is String:
+					pass_ins[ref] = true
+		var partial_vp: bool = p.get("viewport") != null and not _is_truthy(p.get("clear", false)) and not _viewport_covers_outputs(p, all_textures)
+		var partial: bool = (dm is String and not dm.is_empty() and dm != "quad") or _is_truthy(p.get("blend", false)) or partial_vp
+		if partial:
+			for k in pass_outs:
+				pass_ins[k] = true
+		reads.append(pass_ins)
+		writes.append(pass_outs)
+		definite.append(not _is_truthy(p.get("conditions")) and not partial)
+	if not global_refs.is_empty():
+		var gs: Array = global_refs.keys()
+		gs.sort()
+		reasons.append("uses shared global state (%s)" % ", ".join(gs))
+	if not feedback_inputs.is_empty():
+		var fs: Array = feedback_inputs.keys()
+		fs.sort()
+		reasons.append("reads previous-frame feedback (%s)" % ", ".join(fs))
+	if not scatter_modes.is_empty():
+		var ss: Array = scatter_modes.keys()
+		ss.sort()
+		reasons.append("uses full-frame geometry draw mode (%s)" % ", ".join(ss))
+	var definitely_written: Dictionary = {}
+	var written: Dictionary = {}
+	var read_before_write: Dictionary = {}
+	for i in range(passes.size()):
+		for k in reads[i]:
+			if not definitely_written.has(k):
+				read_before_write[k] = true
+		for k in writes[i]:
+			written[k] = true
+			if definite[i]:
+				definitely_written[k] = true
+	var history: Array = []
+	for k in read_before_write:
+		if written.has(k) and not str(k).begins_with("global_") and str(k) != "outputTex":
+			history.append(str(k))
+	history.sort()
+	if not history.is_empty():
+		reasons.append("reads previous-frame internal state (%s)" % ", ".join(history))
+	return reasons
+
 static func validate_definition_fields(def: Dictionary) -> String:
 	var ver_err := validate_definition_version(def)
 	if not ver_err.is_empty():
@@ -345,25 +602,26 @@ static func validate_definition_fields(def: Dictionary) -> String:
 		if tiling == "exact":
 			if def.has("tilingReason"):
 				return "tilingReason is only allowed when tiling is \"none\""
-			if def.has("samplingRadius") and (not _is_finite_num(def["samplingRadius"]) or float(def["samplingRadius"]) != 0.0):
+			if def.has("samplingRadius") and (typeof(def["samplingRadius"]) == TYPE_BOOL or not _is_finite_num(def["samplingRadius"]) or float(def["samplingRadius"]) != 0.0):
 				return "samplingRadius must be 0 or omitted when tiling is \"exact\""
 		elif tiling == "overlap":
 			if def.has("tilingReason"):
 				return "tilingReason is only allowed when tiling is \"none\""
 			if not def.has("samplingRadius"):
 				return "samplingRadius is required when tiling is \"overlap\""
-			var sr = def["samplingRadius"]
-			if _is_finite_num(sr):
-				if float(sr) < 0.0:
-					return "samplingRadius must be non-negative"
-			elif not (sr is Dictionary) or sr.is_empty():
-				return "samplingRadius must be a non-negative number or object"
+			var sr_err := _validate_sampling_radius(def["samplingRadius"], def.get("globals"))
+			if not sr_err.is_empty():
+				return sr_err
 		elif tiling == "none":
 			var tr = def.get("tilingReason")
 			if not (tr is String) or tr.strip_edges().is_empty():
 				return "tilingReason must be a non-empty string when tiling is \"none\""
 			if def.has("samplingRadius"):
 				return "samplingRadius must be omitted when tiling is \"none\""
+		if tiling == "exact" or tiling == "overlap":
+			var contradictions := _infer_effect_tiling_restrictions(def)
+			if not contradictions.is_empty():
+				return "tiling \"%s\" contradicts effect state/history: %s" % [tiling, "; ".join(contradictions)]
 	if def.has("cooperatingGroups"):
 		var groups = def["cooperatingGroups"]
 		if not (groups is Array):

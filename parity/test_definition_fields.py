@@ -82,6 +82,29 @@ class DefinitionFieldsTests(unittest.TestCase):
                     print("FAIL named passes normalization")
                     quit(1); return
 
+                # Positive authoritative samplingRadius expressions and tiling: "none" with state
+                var good_tiling := [
+                    _make_v2("goodPx", {"samplingRadius": {"px": 8, "renderScale": true}}),
+                    _make_v2("goodParam", {"samplingRadius": {"param": "radius", "scale": 2.0, "add": 1.0, "min": 0, "max": 32, "abs": true, "renderScale": false}}),
+                    _make_v2("goodComb", {"samplingRadius": {"max": [{"px": 4}, {"sum": [{"param": "radius"}, {"prod": [{"px": 2}, 3]}]}]}}),
+                ]
+                var good_none := _make_v2("goodNoneState", {
+                    "tiling": "none",
+                    "tilingReason": "persistent simulation state",
+                    "textures": {"stateTex": {"width": "screen", "height": "screen", "persistent": true}},
+                })
+                good_none.erase("samplingRadius")
+                good_tiling.append(good_none)
+                for g in good_tiling:
+                    var gerr := EffectRegistry.validate_definition_fields(g)
+                    if not gerr.is_empty():
+                        print("FAIL expected valid for ", g["func"], " err=", gerr)
+                        quit(1); return
+
+                var deep_sr := {"px": 1}
+                for _i in range(9):
+                    deep_sr = {"max": [deep_sr]}
+
                 # Unsupported versions / format / fields must fail closed at _register_effect
                 var bad := [
                     _make_v2("badV3", {"version": 3}),
@@ -96,6 +119,20 @@ class DefinitionFieldsTests(unittest.TestCase):
                     _make_v2("badSeedFalse", {"globals": {"s": {"type": "int", "default": 1, "inheritsSeed": false}}}),
                     _make_v2("badUnsetType", {"globals": {"x": {"type": "float", "default": 1.0, "unset": "black"}}}),
                     _make_v2("badUnsetVal", {"globals": {"x": {"type": "surface", "default": "none", "unset": "bad"}}}),
+                    _make_v2("badExactBool", {"tiling": "exact", "samplingRadius": false}),
+                    _make_v2("badSrMixed", {"samplingRadius": {"px": 2, "param": "radius"}}),
+                    _make_v2("badSrPxKey", {"samplingRadius": {"px": 2, "extra": 1}}),
+                    _make_v2("badSrUnknownParam", {"samplingRadius": {"param": "missingParam"}}),
+                    _make_v2("badSrMinGtMax", {"samplingRadius": {"param": "radius", "min": 10, "max": 5}}),
+                    _make_v2("badSrNegMin", {"samplingRadius": {"param": "radius", "min": -1}}),
+                    _make_v2("badSrCombExtra", {"samplingRadius": {"max": [{"px": 1}], "scale": 2}}),
+                    _make_v2("badSrCombEmpty", {"samplingRadius": {"sum": []}}),
+                    _make_v2("badSrDeep", {"samplingRadius": deep_sr}),
+                    _make_v2("badTilePersist", {"tiling": "exact", "samplingRadius": 0, "textures": {"st": {"width": "screen", "height": "screen", "persistent": true}}}),
+                    _make_v2("badTileGlobal", {"tiling": "exact", "samplingRadius": 0, "textures": {"global_st": {"width": "screen", "height": "screen"}}}),
+                    _make_v2("badTileFeedback", {"tiling": "exact", "samplingRadius": 0, "passes": {"main": {"program": "main", "inputs": {"p": "feedback"}, "outputs": {"fragColor": "outputTex"}}}}),
+                    _make_v2("badTileDrawMode", {"tiling": "exact", "samplingRadius": 0, "passes": {"main": {"program": "main", "drawMode": "points", "inputs": {}, "outputs": {"fragColor": "outputTex"}}}}),
+                    _make_v2("badTileHistory", {"tiling": "exact", "samplingRadius": 0, "textures": {"buf": {"width": "screen", "height": "screen"}}, "passes": {"step": {"program": "main", "inputs": {"p": "buf"}, "outputs": {"fragColor": "buf"}}, "out": {"program": "main", "inputs": {"s": "buf"}, "outputs": {"fragColor": "outputTex"}}}}),
                 ]
                 for b in bad:
                     var err := EffectRegistry.validate_definition_fields(b)
