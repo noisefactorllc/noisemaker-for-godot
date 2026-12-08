@@ -1240,7 +1240,8 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 		return def.get("default")
 	if node is Dictionary and (node.get("type") == "Number" or node.get("type") == "Boolean"):
 		var raw_val = (1 if node.get("value") else 0) if node.get("type") == "Boolean" else node.get("value")
-		if def.get("type") == "int":
+		var is_legacy_1x := ShadersPragma.is_legacy_1x_edition({"shaders": _program_shaders})
+		if not is_legacy_1x and def.get("type") == "int":
 			var coerced := DiscreteInt.coerce_discrete_int(raw_val, def.get("min"), def.get("max"))
 			if not coerced["ok"]:
 				var detail: String

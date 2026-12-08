@@ -15,10 +15,13 @@ extends RefCounted
 const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
 const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
 const Validator := preload("res://addons/noisemaker/compiler/lang/validator.gd")
+const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
 const Expander := preload("res://addons/noisemaker/compiler/graph/expander.gd")
 const Resources := preload("res://addons/noisemaker/compiler/graph/resources.gd")
 
 var reg
+var _legacy_registry_cache: Dictionary = {}
 
 func _init(registry) -> void:
 	reg = registry
@@ -44,7 +47,48 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 	var pdiag = parser.last_diagnostic
 	if pdiag != null and (pdiag is Dictionary and str(pdiag.get("severity", "error")) == "error"):
 		return _compile_rejection("parser", [pdiag])
-	var validator := Validator.new(reg)
+	var active_reg = reg
+	var legacy_edition: Dictionary = {}
+	if ShadersPragma.is_legacy_1x_edition(ast):
+		var edition := ShadersPragma.resolve_edition_source(ast["shaders"], options)
+		if not bool(edition.get("ok", false)):
+			return _compile_rejection("edition", [{
+				"code": str(edition.get("code", ShadersPragma.ERR_LEGACY_EDITION_UNAVAILABLE)),
+				"severity": "error",
+				"message": str(edition.get("error", "Legacy 1.x shader edition unavailable")),
+			}])
+		var iso_reg: EffectRegistry = null
+		if edition.has("definitions") and edition["definitions"] is Array:
+			iso_reg = EffectRegistry.new()
+			iso_reg.load_from_definitions(edition["definitions"])
+		else:
+			var eff_dir := str(edition.get("effectsDir", ""))
+			var shd_dir := str(edition.get("shadersDir", ""))
+			var cache_key := eff_dir + "|" + shd_dir
+			if _legacy_registry_cache.has(cache_key):
+				iso_reg = _legacy_registry_cache[cache_key]
+			else:
+				iso_reg = EffectRegistry.new()
+				if not iso_reg.load_from_dir(eff_dir):
+					return _compile_rejection("edition", [{
+						"code": ShadersPragma.ERR_LEGACY_EDITION_UNAVAILABLE,
+						"severity": "error",
+						"message": "Failed to load legacy 1.x edition '%s'" % str(edition.get("version", "")),
+					}])
+				_legacy_registry_cache[cache_key] = iso_reg
+		iso_reg.copy_user_effects_from(reg)
+		active_reg = iso_reg
+		legacy_edition = {
+			"version": str(edition.get("version", "")),
+			"resolvedVersion": str(edition.get("resolvedVersion", edition.get("version", ""))),
+			"noisemakerRevision": str(edition.get("noisemakerRevision", "")),
+			"precision": str(edition.get("precision", "")),
+			"cdnPrefix": str(edition.get("cdnPrefix", "")),
+			"addonDir": str(edition.get("addonDir", "")),
+			"effectsDir": str(edition.get("effectsDir", "")),
+			"shadersDir": str(edition.get("shadersDir", "")),
+		}
+	var validator := Validator.new(active_reg)
 	var validated = validator.validate(ast)
 	var errors: Array = []
 	for d in validated.get("diagnostics", []):
@@ -52,7 +96,7 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 			errors.push_back(d)
 	if not errors.is_empty():
 		return _compile_rejection("validate", errors)
-	var expanded = Expander.new(reg).expand(validated, options)
+	var expanded = Expander.new(active_reg).expand(validated, options)
 	# compileGraph rejects when the expander reports errors (compiler.js
 	# ERR_EXPANSION_FAILED): e.g. control-flow plans the runtime cannot execute.
 	var expand_errors: Array = expanded.get("errors", []) if expanded.get("errors") is Array else []
@@ -73,7 +117,10 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 	}
 	if validated.has("shaders"):
 		graph["shaders"] = validated["shaders"]
-	return _normalize_graph(graph)
+	var normalized := _normalize_graph(graph, active_reg)
+	if not legacy_edition.is_empty():
+		normalized["legacyEdition"] = legacy_edition
+	return normalized
 
 # ---------------------------------------------------------------- diagnostic rejection
 
@@ -174,9 +221,10 @@ func _to_base36(n: int) -> String:
 
 # ---------------------------------------------------------------- normalization (export-graph.mjs)
 
-func _normalize_graph(graph: Dictionary) -> Dictionary:
+func _normalize_graph(graph: Dictionary, active_reg = null) -> Dictionary:
 	var programs: Dictionary = graph.get("programs", {})
-	var define_map: Dictionary = reg.define_map()
+	var eff_reg = active_reg if active_reg != null else reg
+	var define_map: Dictionary = eff_reg.define_map()
 	var norm_passes: Array = []
 	for p in graph.get("passes", []):
 		norm_passes.push_back(_normalize_pass(p, programs, define_map))

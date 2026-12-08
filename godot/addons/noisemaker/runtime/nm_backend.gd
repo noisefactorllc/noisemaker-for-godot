@@ -125,6 +125,8 @@ const INTEGRATION_RULES := [
 
 var rd: RenderingDevice
 var addon_dir: String
+var _override_shaders_dir: String = ""
+var _override_effects_dir: String = ""
 var screen: Vector2i
 var _sampler: RID
 var _vfmt: int
@@ -1416,8 +1418,33 @@ static func default_surface_dims(tex_id: String, screen_size: Vector2i) -> Vecto
 
 # --- shader assembly ------------------------------------------------------
 
+func _effective_shaders_dir() -> String:
+	if not _override_shaders_dir.is_empty():
+		return _override_shaders_dir
+	var base_dir := addon_dir if not addon_dir.is_empty() else "res://addons/noisemaker"
+	return base_dir.path_join("shaders")
+
+func _effective_effects_dir() -> String:
+	if not _override_effects_dir.is_empty():
+		return _override_effects_dir
+	var base_dir := addon_dir if not addon_dir.is_empty() else "res://addons/noisemaker"
+	return base_dir.path_join("effects")
+
+func apply_legacy_edition(graph: Dictionary) -> void:
+	var le = graph.get("legacyEdition")
+	var next_shaders := ""
+	var next_effects := ""
+	if le is Dictionary and not le.is_empty():
+		next_shaders = str(le.get("shadersDir", ""))
+		next_effects = str(le.get("effectsDir", ""))
+	if next_shaders != _override_shaders_dir or next_effects != _override_effects_dir:
+		_override_shaders_dir = next_shaders
+		_override_effects_dir = next_effects
+		_effect_defs.clear()
+		_synth_cache.clear()
+
 func _resolve_includes(src: String) -> String:
-	var expanded := NMHash.expand_glsl_includes(src, addon_dir + "/shaders", true)
+	var expanded := NMHash.expand_glsl_includes(src, _effective_shaders_dir(), true)
 	if not expanded["ok"]:
 		push_error("shader include error: " + str(expanded["error"]))
 		return ""
@@ -1503,7 +1530,7 @@ func _load_fragment(ns: String, fn: String, prog: String) -> String:
 	# reference <ns>/<func>/glsl/<prog> layout. This disambiguates funcs that share a
 	# namespace + progName but have different shaders (pointsRender vs pointsBillboardRender:
 	# both render/deposit, render/diffuse, render/blend — distinct programs).
-	var path := addon_dir + "/shaders/effects/%s/%s/%s.glsl" % [ns, fn, prog]
+	var path := _effective_shaders_dir().path_join("effects/%s/%s/%s.glsl" % [ns, fn, prog])
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		push_error("missing shader: " + path)
@@ -1520,8 +1547,9 @@ func _load_fragment(ns: String, fn: String, prog: String) -> String:
 	return _resolve_includes(s)
 
 func _get_shader(cache_key: String, vert_src: String, frag_src: String) -> RID:
-	if _shaders.has(cache_key):
-		return _shaders[cache_key]
+	var scoped_key := cache_key if _override_shaders_dir.is_empty() else (_override_shaders_dir + "|" + cache_key)
+	if _shaders.has(scoped_key):
+		return _shaders[scoped_key]
 	var src := RDShaderSource.new()
 	src.source_vertex = vert_src
 	src.source_fragment = frag_src
@@ -1553,7 +1581,7 @@ func _get_shader(cache_key: String, vert_src: String, frag_src: String) -> RID:
 			"detail": link_detail,
 		})
 		return RID()
-	_shaders[cache_key] = sh
+	_shaders[scoped_key] = sh
 	return sh
 
 # Reference blend-factor name -> Godot RenderingDevice.BLEND_FACTOR_*. The reference
@@ -1601,8 +1629,9 @@ func _resolve_blend(p: Dictionary) -> Dictionary:
 
 func _get_pipeline(cache_key: String, shader: RID, fb_format: int, n_attach: int,
 		primitive: int, blend_spec: Dictionary, vfmt: int, is_mesh: bool) -> RID:
+	var scoped_key := cache_key if _override_shaders_dir.is_empty() else (_override_shaders_dir + "|" + cache_key)
 	var key := "%s:%d:%d:%d:%s:%s" % [
-		cache_key, fb_format, n_attach, primitive, str(blend_spec.get("key", "rep")), str(is_mesh),
+		scoped_key, fb_format, n_attach, primitive, str(blend_spec.get("key", "rep")), str(is_mesh),
 	]
 	if _pipelines.has(key):
 		return _pipelines[key]
@@ -1646,7 +1675,7 @@ func _get_pipeline(cache_key: String, shader: RID, fb_format: int, n_attach: int
 # Vertex shader for a custom-draw program (agent deposit or mesh triangles):
 # effects/<ns>/<func>/<prog>.vert.glsl.
 func _load_vertex(ns: String, fn: String, prog: String) -> String:
-	var path := addon_dir + "/shaders/effects/%s/%s/%s.vert.glsl" % [ns, fn, prog]
+	var path := _effective_shaders_dir().path_join("effects/%s/%s/%s.vert.glsl" % [ns, fn, prog])
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		push_error("missing vertex shader: " + path)
@@ -1686,8 +1715,7 @@ func _load_effect_def(ns: String, fn: String) -> Dictionary:
 	var key := ns + "/" + fn
 	if _effect_defs.has(key):
 		return _effect_defs[key]
-	var base_dir := addon_dir if not addon_dir.is_empty() else "res://addons/noisemaker"
-	var path := base_dir + "/effects/%s/%s.json" % [ns, fn]
+	var path := _effective_effects_dir().path_join("%s/%s.json" % [ns, fn])
 	var def := {}
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f:
@@ -2745,6 +2773,7 @@ func render(graph: Dictionary, normalized_time: float = 0.25, presentation_times
 	if _closed:
 		push_error("Noisemaker backend is closed")
 		return
+	apply_legacy_edition(graph)
 	_time = normalized_time
 	allocate_textures(graph)
 	# Feedback/state graphs (read-before-write, or any double-buffered surface) need the
@@ -2790,6 +2819,7 @@ func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> 
 	if _closed:
 		push_error("Noisemaker backend is closed")
 		return []
+	apply_legacy_edition(graph)
 	allocate_textures(graph)
 	var dt := 1.0 / 600.0
 	var samples := []

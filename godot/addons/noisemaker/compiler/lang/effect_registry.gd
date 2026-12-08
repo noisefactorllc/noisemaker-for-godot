@@ -146,27 +146,69 @@ func effect_key_fingerprints() -> Dictionary:
 
 # ---------------------------------------------------------------- loading
 
-# Load every effect JSON and register it. Idempotent per instance.
+# Load every effect JSON from the built-in EFFECTS_DIR and register it. Idempotent per instance.
 func load_all() -> void:
 	if _loaded:
 		return
+	load_from_dir(EFFECTS_DIR)
+
+# Load every effect JSON under `effects_dir` into this registry instance without touching globals.
+func load_from_dir(effects_dir: String) -> bool:
+	if _loaded:
+		return true
+	var nd := DirAccess.open(effects_dir)
+	if nd == null:
+		push_error("EffectRegistry: cannot open " + effects_dir)
+		return false
 	_loaded = true
-	for rel in _list_effect_files():
-		var def := _read_json(EFFECTS_DIR + "/" + rel)
+	for rel in _list_effect_files_in(effects_dir):
+		var def := _read_json(effects_dir.path_join(rel))
 		if def.is_empty():
 			continue
+		_register_effect(def)
+	return true
+
+# Register an explicit array of effect definition dictionaries into this isolated instance.
+func load_from_definitions(defs: Array) -> bool:
+	if _loaded:
+		return true
+	_loaded = true
+	for item in defs:
+		if item is Dictionary:
+			_register_effect(item)
+	return true
+
+# Overlay runtime-registered `user.*` Portable effects from `source_reg` into this isolated instance
+# without mutating `source_reg` or falling back to 2.x catalog effects.
+func copy_user_effects_from(source_reg) -> void:
+	if source_reg == null:
+		return
+	var seen := {}
+	for k in source_reg._effects:
+		var def = source_reg._effects[k]
+		if not (def is Dictionary):
+			continue
+		if str(def.get("namespace", "")) != "user":
+			continue
+		var fn := str(def.get("func", ""))
+		if fn.is_empty() or seen.has(fn) or _effects.has("user." + fn):
+			continue
+		seen[fn] = true
 		_register_effect(def)
 
 # Sorted ["<ns>/<file>.json", ...] — deterministic registration order (the gate's oracle sorts the
 # same way, so the two cosmetic bare-func collisions resolve identically on both sides).
 func _list_effect_files() -> Array:
+	return _list_effect_files_in(EFFECTS_DIR)
+
+func _list_effect_files_in(effects_dir: String) -> Array:
 	var out: Array = []
-	var nd := DirAccess.open(EFFECTS_DIR)
+	var nd := DirAccess.open(effects_dir)
 	if nd == null:
-		push_error("EffectRegistry: cannot open " + EFFECTS_DIR)
+		push_error("EffectRegistry: cannot open " + effects_dir)
 		return out
 	for ns in nd.get_directories():
-		var sd := DirAccess.open(EFFECTS_DIR + "/" + ns)
+		var sd := DirAccess.open(effects_dir.path_join(ns))
 		if sd == null:
 			continue
 		for fn in sd.get_files():
