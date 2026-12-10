@@ -988,13 +988,16 @@ class CompilerAutomationTests(unittest.TestCase):
 
     def test_number_coercion_diagnostics_represent_unavailable_locations_explicitly(self):
         cases = [
-            ("binary add left number right output", "search synth\nlet x = 1 + o0"),
-            ("binary add left call right number", "search synth\nlet x = diagProbe() + 1"),
+            ("binary add left number right output", "search synth\nlet x = 1 + o0", None, None),
+            ("binary add left call right number", "search synth\nlet x = diagProbe() + 1", {"line": 2, "column": 9}, None),
+            ("binary add left array right number", "search synth\nlet y = [1] + 1", {"line": 2, "column": 9}, {"start": 21, "end": 22}),
+            ("array multiplication without drift", "search synth\nlet y = 1 * [1]", {"line": 2, "column": 13}, {"start": 25, "end": 26}),
+            ("array unary minus without drift", "search synth\nlet y = -[1]", {"line": 2, "column": 10}, {"start": 22, "end": 23}),
         ]
-        programs = {f"to_num_{idx}.dsl": src for idx, (_, src) in enumerate(cases)}
+        programs = {f"to_num_{idx}.dsl": src for idx, (_, src, _, _) in enumerate(cases)}
         for dump_script in ("_parse_dump.gd", "_validate_dump.gd"):
             dumped = self._dump(dump_script, programs)
-            for idx, (name, _) in enumerate(cases):
+            for idx, (name, _, expected_location, expected_span) in enumerate(cases):
                 key = f"to_num_{idx}.dsl"
                 res = dumped[key]
                 self.assertFalse(res["ok"], f"Expected {name} to fail in {dump_script}")
@@ -1004,8 +1007,8 @@ class CompilerAutomationTests(unittest.TestCase):
                 self.assertEqual(diag["stage"], "parser")
                 self.assertEqual(diag["severity"], "error")
                 self.assertEqual(diag["message"], "Expected number")
-                self.assertEqual(diag["location"], None)
-                self.assertEqual(diag["span"], None)
+                self.assertEqual(diag["location"], expected_location)
+                self.assertEqual(diag["span"], expected_span)
 
     def test_valid_call_forms_compile(self):
         cases = [
