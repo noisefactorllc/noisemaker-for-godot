@@ -75,7 +75,7 @@ class StateScopeTests(unittest.TestCase):
                     print("FAIL 2.x isolation ", e2x)
                     quit(1); return
 
-                var e1x := _expand("shaders 1\\nsearch user\\nca2d().ca3d().write(o0)\\nrender(o0)", reg)
+                var e1x := _expand("search user\\nshaders 1\\nca2d().ca3d().write(o0)\\nrender(o0)", reg)
                 if e1x.has("_diag") or e1x["passes"][0]["outputs"]["fragColor"] != "global_ca_state_chain_0" or e1x["passes"][2]["outputs"]["fragColor"] != "global_ca_state_chain_0":
                     print("FAIL 1.x fallback ", e1x)
                     quit(1); return

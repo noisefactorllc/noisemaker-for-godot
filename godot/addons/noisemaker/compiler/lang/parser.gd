@@ -520,10 +520,15 @@ func _parse_program() -> Dictionary:
 				trailing_comments.append_array(leading_comments)
 			break
 		if _is_shaders_directive_start():
-			if programSearchOrder != null or plans.size() or vars.size() or render:
-				var t = _peek()
-				var msg := "'shaders' directive must appear before 'search' and all statements %s" % [_format_coords(t)]
-				_record_diagnostic("P014", msg, t)
+			var sh_t = _peek()
+			if programShaders != null:
+				_record_diagnostic("P014", "Only one 'shaders' directive is allowed per program %s" % [_format_coords(sh_t)], sh_t)
+				break
+			if plans.size() or vars.size() or render:
+				_record_diagnostic("P014", "'shaders' directive must appear before other statements %s" % [_format_coords(sh_t)], sh_t)
+				break
+			if programSearchOrder == null:
+				_record_diagnostic("P014", "'shaders' directive must follow the search directive %s" % [_format_coords(sh_t)], sh_t)
 				break
 			_parse_shaders_directive()
 			if _err:
@@ -568,6 +573,10 @@ func _parse_program() -> Dictionary:
 				plans.push_back(stmt)
 		while _peek().type == "SEMICOLON":
 			_advance()
+
+	if not _err and _is_shaders_directive_start():
+		var late_sh = _peek()
+		_record_diagnostic("P014", "'shaders' directive must appear before other statements %s" % [_format_coords(late_sh)], late_sh)
 
 	if not _err:
 		var eof = _expect("EOF", "Expected end of input")

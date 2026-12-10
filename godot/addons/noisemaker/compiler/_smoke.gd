@@ -269,6 +269,21 @@ func _init() -> void:
 		and ast_from_ns.get("plans").size() == 1
 		and ast_from_ns["plans"][0]["chain"][0]["namespace"]["fromOverride"] == true, "parser.from-keyword-namespace")
 
+	# 'shaders' directive (P014): follows 'search', one per program, before other statements.
+	var p_shaders_dup = Parser.new()
+	p_shaders_dup.parse_tokens(Lexer.lex("search synth\nshaders 1\nshaders 1\nrender(o0)"))
+	_expect(p_shaders_dup.last_diagnostic["code"] == "P014"
+		and str(p_shaders_dup.last_diagnostic["message"]).begins_with("Only one 'shaders' directive"), "parser.shaders-duplicate-p014")
+	var p_shaders_after_search = Parser.new()
+	var ast_shaders_after = p_shaders_after_search.parse_tokens(Lexer.lex("search synth\nshaders 1.0\nrender(o0)"))
+	_expect(p_shaders_after_search.last_diagnostic == null
+		and ast_shaders_after.get("shaders") != null
+		and ast_shaders_after["shaders"]["raw"] == "1.0", "parser.shaders-after-search")
+	var p_shaders_before_search = Parser.new()
+	p_shaders_before_search.parse_tokens(Lexer.lex("shaders 1.0\nsearch synth\nrender(o0)"))
+	_expect(p_shaders_before_search.last_diagnostic["code"] == "P014"
+		and str(p_shaders_before_search.last_diagnostic["message"]).begins_with("'shaders' directive must follow the search directive"), "parser.shaders-before-search")
+
 	# Subchain argument diagnostics
 	var p_subchain_permissive = Parser.new()
 	var ast_p = p_subchain_permissive.parse_tokens(Lexer.lex("search synth\nnoise().subchain(bad: \"x\", name: \"a\" name: \"b\") { .noise() }.write(o0)"))

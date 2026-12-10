@@ -85,7 +85,7 @@ class InlineStartersTests(unittest.TestCase):
                     quit(1); return
 
                 # shaders 1* still rejects inline starter with S005
-                var v1x := _validate("shaders 1\\nsearch synth, user\\nnoise().starterTwoSurf().write(o0)\\nrender(o0)", reg)
+                var v1x := _validate("search synth, user\\nshaders 1\\nnoise().starterTwoSurf().write(o0)\\nrender(o0)", reg)
                 var has_s005 := false
                 for d in v1x["diagnostics"]:
                     if d.get("code") == "S005":

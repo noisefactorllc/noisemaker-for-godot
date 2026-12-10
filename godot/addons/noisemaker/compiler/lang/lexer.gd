@@ -121,12 +121,10 @@ static func _add(tokens: Array, s: String, anchor_state: Array, type: String, le
 	tokens.append(Token.new(type, lexeme, line, col, pos))
 
 # Tokenize `src` into an Array of Token, ending in one EOF token (reference/01 §1).
-static func lex(src) -> Array:
+static func lex(src: String) -> Array:
 	last_diagnostic = null
 	last_error = ""
 	var tokens: Array = []
-	if src == null:
-		src = ""
 	var s: String = src
 	var n := s.length()
 	var i := 0

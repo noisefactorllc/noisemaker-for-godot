@@ -50,7 +50,7 @@ class ShadersPragmaTests(unittest.TestCase):
                     ["1.12.400", "patch", "/1.12.400/"],
                 ]
                 for c in syntax_cases:
-                    var src := "shaders %s\\nsearch synth\\nnoise().write(o0)\\nrender(o0)" % c[0]
+                    var src := "search synth\\nshaders %s\\nnoise().write(o0)\\nrender(o0)" % c[0]
                     var p := Parser.new()
                     var ast := p.parse_tokens(Lexer.lex(src))
                     if p.last_diagnostic != null:
@@ -63,7 +63,7 @@ class ShadersPragmaTests(unittest.TestCase):
 
                 # Bundled authentic 1.x releases compile on the default path.
                 for ver in ["1", "1.0", "1.0.351", "1.5", "1.5.46"]:
-                    var g := orch.build_graph("shaders %s\\nsearch synth\\nnoise().write(o0)\\nrender(o0)" % ver)
+                    var g := orch.build_graph("search synth\\nshaders %s\\nnoise().write(o0)\\nrender(o0)" % ver)
                     if g.has("compileError"):
                         print("FAIL default bundled compile ", ver, " ", g)
                         quit(1); return
@@ -76,12 +76,12 @@ class ShadersPragmaTests(unittest.TestCase):
 
                 # Invalid pragmas emit P014
                 var bad_programs := [
-                    "search synth\\nshaders 1\\nnoise().write(o0)\\nrender(o0)",
-                    "shaders 1\\nshaders 1.0\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
-                    "shaders 2\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
-                    "shaders 1.0.01\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
-                    "shaders 1. 0\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
-                    "shaders\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
+                    "shaders 1\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
+                    "search synth\\nshaders 1\\nshaders 1.0\\nnoise().write(o0)\\nrender(o0)",
+                    "search synth\\nshaders 2\\nnoise().write(o0)\\nrender(o0)",
+                    "search synth\\nshaders 1.0.01\\nnoise().write(o0)\\nrender(o0)",
+                    "search synth\\nshaders 1. 0\\nnoise().write(o0)\\nrender(o0)",
+                    "search synth\\nshaders\\nnoise().write(o0)\\nrender(o0)",
                 ]
                 for bad in bad_programs:
                     var p := Parser.new()
@@ -150,7 +150,7 @@ class ShadersPragmaTests(unittest.TestCase):
                         var expect_geo: bool = c[5]
                         var expected_sha: String = c[6]
 
-                        var src := "shaders %s\\nsearch synth3d, render\\nnoise3d().render3d().write(o0)\\nrender(o0)" % ver
+                        var src := "search synth3d, render\\nshaders %s\\nnoise3d().render3d().write(o0)\\nrender(o0)" % ver
                         var graph := orch.build_graph(src)
                         if graph.has("compileError"):
                             print("FAIL default bundled build ", ver, " ", graph)
@@ -209,16 +209,16 @@ class ShadersPragmaTests(unittest.TestCase):
                             "shadersDir": "{str(r10351 / 'shaders')}",
                         }},
                     }}
-                    var g_p1 := orch.build_graph("shaders 1\\nsearch synth3d, render\\nnoise3d().render3d().write(o0)\\nrender(o0)", {{"legacyProviders": providers}})
-                    var g_p10 := orch.build_graph("shaders 1.0\\nsearch synth3d, render\\nnoise3d().render3d().write(o0)\\nrender(o0)", {{"legacyProviders": providers}})
-                    var g_p10351 := orch.build_graph("shaders 1.0.351\\nsearch synth3d, render\\nnoise3d().render3d().write(o0)\\nrender(o0)", {{"legacyProviders": providers}})
+                    var g_p1 := orch.build_graph("search synth3d, render\\nshaders 1\\nnoise3d().render3d().write(o0)\\nrender(o0)", {{"legacyProviders": providers}})
+                    var g_p10 := orch.build_graph("search synth3d, render\\nshaders 1.0\\nnoise3d().render3d().write(o0)\\nrender(o0)", {{"legacyProviders": providers}})
+                    var g_p10351 := orch.build_graph("search synth3d, render\\nshaders 1.0.351\\nnoise3d().render3d().write(o0)\\nrender(o0)", {{"legacyProviders": providers}})
                     if g_p1.has("compileError") or g_p10.has("compileError") or g_p10351.has("compileError"):
                         print("FAIL host providers ", g_p1, g_p10, g_p10351)
                         quit(1); return
 
                     # Unavailable exact versions MUST fail closed on the default path (no builtin relabeling).
                     for missing_ver in ["1.12.400", "1.0.353", "1.0.999", "1.2"]:
-                        var res_missing := orch.build_graph("shaders %s\\nsearch synth\\nnoise().write(o0)\\nrender(o0)" % missing_ver)
+                        var res_missing := orch.build_graph("search synth\\nshaders %s\\nnoise().write(o0)\\nrender(o0)" % missing_ver)
                         if not res_missing.has("compileError") or not str(res_missing["compileError"]).contains("ERR_LEGACY_EDITION_UNAVAILABLE"):
                             print("FAIL expected fail-closed for ", missing_ver, " got=", res_missing)
                             quit(1); return
@@ -240,7 +240,7 @@ class ShadersPragmaTests(unittest.TestCase):
                         quit(1); return
 
                     # Empty legacyProviders fails closed.
-                    var missing_prov := orch.build_graph("shaders 1\\nsearch synth\\nnoise().write(o0)\\nrender(o0)", {{"legacyProviders": {{}}}})
+                    var missing_prov := orch.build_graph("search synth\\nshaders 1\\nnoise().write(o0)\\nrender(o0)", {{"legacyProviders": {{}}}})
                     if not missing_prov.has("compileError") or not str(missing_prov["compileError"]).contains("ERR_LEGACY_EDITION_UNAVAILABLE"):
                         print("FAIL expected fail-closed for empty providers got=", missing_prov)
                         quit(1); return
@@ -257,7 +257,7 @@ class ShadersPragmaTests(unittest.TestCase):
                         quit(1); return
 
                     var p1 := Parser.new()
-                    var v1 := Validator.new(reg).validate(p1.parse_tokens(Lexer.lex("shaders 1\\nsearch synth\\nnoise(seed: 16777216).write(o0)\\nrender(o0)")))
+                    var v1 := Validator.new(reg).validate(p1.parse_tokens(Lexer.lex("search synth\\nshaders 1\\nnoise(seed: 16777216).write(o0)\\nrender(o0)")))
                     var has_s016_1x := false
                     var has_s002_1x := false
                     for d in v1["diagnostics"]:

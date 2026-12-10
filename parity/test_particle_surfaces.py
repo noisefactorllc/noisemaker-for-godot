@@ -87,7 +87,7 @@ class ParticleSurfacesTests(unittest.TestCase):
                     quit(1); return
 
                 # shaders 1 opts out of forwarding
-                var e1x := _expand("shaders 1\\nsearch user\\nemitSurf(heightTex: read(o1)).behaveSurf().write(o0)\\nrender(o0)", reg)
+                var e1x := _expand("search user\\nshaders 1\\nemitSurf(heightTex: read(o1)).behaveSurf().write(o0)\\nrender(o0)", reg)
                 var s1x := []
                 for p in e1x["passes"]:
                     if p.get("effectFunc") == "behaveSurf" and p.get("name") == "step":
