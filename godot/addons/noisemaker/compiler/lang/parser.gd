@@ -80,6 +80,8 @@ func parse_tokens(toks: Array, opts: Dictionary = {}) -> Dictionary:
 	programSearchOrder = null
 	programShaders = null
 	programNamespace = {"imports": [], "default": null}
+	if not _normalize_tokens():
+		return {}
 	return _parse_program()
 
 # ---------------------------------------------------------------- token cursor
@@ -97,9 +99,44 @@ func _peek():
 	return tokens[current] if current < tokens.size() else tokens[tokens.size() - 1]
 
 func _advance():
+	if current >= tokens.size():
+		return tokens[tokens.size() - 1]
 	var t = tokens[current]
 	current += 1
 	return t
+
+static func _is_text(value) -> bool:
+	return typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME
+
+func _normalize_tokens() -> bool:
+	for i in tokens.size():
+		var tok = tokens[i]
+		if typeof(tok) != TYPE_DICTIONARY and typeof(tok) != TYPE_OBJECT:
+			_record_diagnostic("P001", "Invalid token at index %d" % i, null)
+			return false
+		var tok_type = _get_token_prop(tok, "type", null)
+		if not _is_text(tok_type):
+			_record_diagnostic("P001", "Invalid token at index %d" % i, null)
+			return false
+		var lexeme = _get_token_prop(tok, "lexeme", null)
+		var lexeme_valid := _is_text(lexeme)
+		if String(tok_type) == "EOF":
+			lexeme_valid = (lexeme == null or _is_text(lexeme))
+		var line = _get_token_prop(tok, "line", null)
+		var col = _get_token_prop(tok, "col", null)
+		if lexeme_valid and (line == null or typeof(line) == TYPE_INT or typeof(line) == TYPE_FLOAT) \
+			and (col == null or typeof(col) == TYPE_INT or typeof(col) == TYPE_FLOAT):
+			continue
+		_record_diagnostic("P001", "Invalid token at index %d" % i, null)
+		return false
+	if tokens.is_empty():
+		tokens.append(Token.new("EOF", "", 1, 1))
+	elif String(_get_token_prop(tokens[tokens.size() - 1], "type", "")) != "EOF":
+		var last = tokens[tokens.size() - 1]
+		var last_line = _get_token_prop(last, "line", null)
+		var last_col = _get_token_prop(last, "col", null)
+		tokens.append(Token.new("EOF", "", int(last_line) if last_line != null else 1, int(last_col) if last_col != null else 1))
+	return true
 
 func _type_at(i: int) -> String:
 	return _get_token_prop(tokens[i], "type", "") if (i >= 0 and i < tokens.size()) else ""
@@ -1022,6 +1059,25 @@ func _parse_subchain_call() -> Dictionary:
 		node["subchainArgumentDiagnostics"] = arg_diagnostics
 	return node
 
+func _parse_from_namespace_keyword():
+	var token = _peek()
+	if token == null or token.type == "IDENT" or not NAMESPACE_TOKENS.has(String(token.type)):
+		return null
+	if not Tags.is_valid_namespace(token.lexeme):
+		return null
+	var next_index := current + 1
+	while _type_at(next_index) == "COMMENT":
+		next_index += 1
+	var next_type = _type_at(next_index)
+	if next_type != "COMMA" and next_type != "RPAREN":
+		return null
+	_advance()
+	var ident := {"type": "Ident", "name": token.lexeme}
+	var pos = _get_token_prop(token, "position", null)
+	if pos != null:
+		ident["position"] = pos.duplicate()
+	return ident
+
 func _parse_call():
 	var name_token = _expect("IDENT", "Expected identifier")
 	# Inline namespace syntax (e.g., nd.noise()) is forbidden.
@@ -1060,7 +1116,10 @@ func _parse_call():
 					_record_diagnostic("P007", msg, t)
 					return {}
 				positional = true
-				args.push_back(_parse_arg())
+				var from_namespace = null
+				if name_token.lexeme == "from" and args.is_empty() and not keyword:
+					from_namespace = _parse_from_namespace_keyword()
+				args.push_back(from_namespace if from_namespace != null else _parse_arg())
 				if _err:
 					return {}
 			if _peek().type != "COMMA":

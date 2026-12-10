@@ -237,6 +237,28 @@ func _init() -> void:
 		and p19.last_diagnostic["location"] == {"line": 2, "column": 9}
 		and p19.last_diagnostic["span"] == source_position.call("search synth\nlet x = [1] + 1", 2, 9), "parser.diag-p001-to-number-array-span")
 
+	# Reference parse() rejects a malformed token array and synthesizes a missing EOF.
+	var p_bad_token = Parser.new()
+	var bad_result = p_bad_token.parse_tokens([{"type": 1}])
+	_expect(bad_result.is_empty(), "parser.token-array-invalid-result")
+	_expect(p_bad_token.last_diagnostic["code"] == "P001"
+		and p_bad_token.last_diagnostic["message"] == "Invalid token at index 0"
+		and p_bad_token.last_diagnostic["location"] == null, "parser.token-array-invalid")
+	var p_no_lexeme = Parser.new()
+	p_no_lexeme.parse_tokens([{"type": "IDENT", "line": 1, "col": 1}, {"type": "EOF", "lexeme": "", "line": 1, "col": 1}])
+	_expect(p_no_lexeme.last_diagnostic["code"] == "P001"
+		and p_no_lexeme.last_diagnostic["message"] == "Invalid token at index 0", "parser.token-array-missing-lexeme")
+	var truncated_tokens: Array = Lexer.lex("search synth\nrender(o0)")
+	truncated_tokens.pop_back()
+	var p_no_eof = Parser.new()
+	var ast_no_eof = p_no_eof.parse_tokens(truncated_tokens)
+	_expect(p_no_eof.last_diagnostic == null and ast_no_eof.get("render") != null, "parser.token-array-synthetic-eof")
+	var p_from_ns = Parser.new()
+	var ast_from_ns = p_from_ns.parse_tokens(Lexer.lex("search synth\nfrom(render, renderLandscape3d()).write(o0)"))
+	_expect(p_from_ns.last_diagnostic == null
+		and ast_from_ns.get("plans").size() == 1
+		and ast_from_ns["plans"][0]["chain"][0]["namespace"]["fromOverride"] == true, "parser.from-keyword-namespace")
+
 	# Subchain argument diagnostics
 	var p_subchain_permissive = Parser.new()
 	var ast_p = p_subchain_permissive.parse_tokens(Lexer.lex("search synth\nnoise().subchain(bad: \"x\", name: \"a\" name: \"b\") { .noise() }.write(o0)"))
