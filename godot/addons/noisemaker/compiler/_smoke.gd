@@ -49,6 +49,16 @@ func _init() -> void:
 	_expect(Lexer.last_diagnostic["code"] == "L004" and Lexer.last_diagnostic["location"] == {"line": 2, "column": 8} and Lexer.last_diagnostic["span"] == {"start": 20, "end": 23}, "lexer.diag-output-ref-range")
 	Lexer.lex("\"😀\" @")
 	_expect(Lexer.last_diagnostic["code"] == "L001" and Lexer.last_diagnostic["location"] == {"line": 1, "column": 6} and Lexer.last_diagnostic["span"] == {"start": 5, "end": 6}, "lexer.diag-astral-span")
+	var ident_run = Lexer.lex("o0abc")
+	_expect(ident_run.size() == 2 and ident_run[0].type == "IDENT" and ident_run[0].lexeme == "o0abc", "lexer.ref-identifier-continuation")
+	var arrow_brackets = Lexer.lex("() => [1, 2]")
+	_expect(arrow_brackets.size() == 2 and arrow_brackets[0].type == "FUNC" and arrow_brackets[0].lexeme == "[1, 2]", "lexer.arrow-bracket-commas")
+	Lexer.lex("() => \"abc")
+	_expect(Lexer.last_diagnostic["code"] == "L002" and Lexer.last_diagnostic["location"] == {"line": 1, "column": 7} and Lexer.last_diagnostic["span"] == {"start": 6, "end": 10}, "lexer.arrow-unterminated-string")
+	Lexer.lex("() => /* x")
+	_expect(Lexer.last_diagnostic["code"] == "L003" and Lexer.last_diagnostic["location"] == {"line": 1, "column": 7} and Lexer.last_diagnostic["span"] == {"start": 6, "end": 10}, "lexer.arrow-unterminated-comment")
+	var arrow_string = Lexer.lex("() => \"a, b\"")
+	_expect(arrow_string.size() == 2 and arrow_string[0].type == "FUNC" and arrow_string[0].lexeme == "\"a, b\"", "lexer.arrow-string-commas")
 
 	# Parser structured diagnostics
 	var source_position = func(source: String, line: int, col: int) -> Dictionary:

@@ -71,6 +71,9 @@ const _NUL := ""  # out-of-range sentinel (JS reads undefined; "" never matches 
 static func _is_digit(c: String) -> bool:
 	return c >= "0" and c <= "9"
 
+static func _is_ident_part(c: String) -> bool:
+	return _is_letter(c) or _is_digit(c) or c == "_"
+
 static func _is_letter(c: String) -> bool:
 	return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z")
 
@@ -173,61 +176,68 @@ static func lex(src) -> Array:
 			j = i + 1
 			while j < n and _is_digit(s[j]):
 				j += 1
-			var lexeme := s.substr(i, j - i)
-			var tt := "OUTPUT_REF" if ch == "o" else "SOURCE_REF"
-			var is_member_segment := tokens.size() > 0 and (tokens[tokens.size() - 1] as Token).type == "DOT"
-			if tt == "OUTPUT_REF" and not is_member_segment and not (lexeme.length() == 2 and lexeme[1] >= "0" and lexeme[1] <= "7"):
-				return _fail("L004", "Output surface reference '%s' is out of range; expected o0-o7 at line %d col %d" % [lexeme, start_line, start_col], i, j, s, tokens)
-			_add(tokens, s, anchor_state, tt, lexeme, start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				var lexeme := s.substr(i, j - i)
+				var tt := "OUTPUT_REF" if ch == "o" else "SOURCE_REF"
+				var is_member_segment := tokens.size() > 0 and (tokens[tokens.size() - 1] as Token).type == "DOT"
+				if tt == "OUTPUT_REF" and not is_member_segment and not (lexeme.length() == 2 and lexeme[1] >= "0" and lexeme[1] <= "7"):
+					return _fail("L004", "Output surface reference '%s' is out of range; expected o0-o7 at line %d col %d" % [lexeme, start_line, start_col], i, j, s, tokens)
+				_add(tokens, s, anchor_state, tt, lexeme, start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# vol reference (vol + digit) — tested BEFORE vel
 		if ch == "v" and _at(s, i + 1, n) == "o" and _at(s, i + 2, n) == "l" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "VOL_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "VOL_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# geo reference (geo + digit)
 		if ch == "g" and _at(s, i + 1, n) == "e" and _at(s, i + 2, n) == "o" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "GEO_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "GEO_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# xyz reference (xyz + digit)
 		if ch == "x" and _at(s, i + 1, n) == "y" and _at(s, i + 2, n) == "z" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "XYZ_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "XYZ_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# vel reference (vel + digit) — v disambiguated from vol by 3rd char
 		if ch == "v" and _at(s, i + 1, n) == "e" and _at(s, i + 2, n) == "l" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "VEL_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "VEL_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# rgba reference (rgba + digit)
 		if ch == "r" and _at(s, i + 1, n) == "g" and _at(s, i + 2, n) == "b" and _at(s, i + 3, n) == "a" and _is_digit(_at(s, i + 4, n)):
 			j = i + 4
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "RGBA_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "RGBA_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# mesh reference (mesh + digit)
 		if ch == "m" and _at(s, i + 1, n) == "e" and _at(s, i + 2, n) == "s" and _at(s, i + 3, n) == "h" and _is_digit(_at(s, i + 4, n)):
 			j = i + 4
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "MESH_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_part(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "MESH_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# hex color literal (#) — only emit for total length 4/7/9
 		if ch == "#":
@@ -249,19 +259,61 @@ static func lex(src) -> Array:
 				j += 2
 				while j < n and (s[j] == " " or s[j] == "\t"):
 					j += 1
-				var depth := 0
+				var paren_depth := 0
+				var bracket_depth := 0
+				var brace_depth := 0
 				var expr_start := j
 				while j < n:
 					var c := s[j]
+					if c == "/" and _at(s, j + 1, n) == "/":
+						while j < n and s[j] != "\n":
+							j += 1
+						continue
+					if c == "/" and _at(s, j + 1, n) == "*":
+						var c_start := j
+						j += 2
+						while j < n and not (s[j] == "*" and _at(s, j + 1, n) == "/"):
+							j += 1
+						if j >= n:
+							return _fail("L003", "Unterminated comment at line %d col %d" % [start_line, start_col], c_start, n, s, tokens)
+						j += 2
+						continue
+					if c == "\"" or c == "'" or c == "`":
+						var quote := c
+						var s_start := j
+						j += 1
+						while j < n and s[j] != quote and (quote == "`" or s[j] != "\n"):
+							if s[j] == "\\" and j + 1 < n:
+								j += 2
+							else:
+								j += 1
+						if j >= n or (quote != "`" and s[j] == "\n"):
+							return _fail("L002", "Unterminated string literal at line %d col %d" % [start_line, start_col], s_start, j, s, tokens)
+						j += 1
+						continue
 					if c == "(":
-						depth += 1
+						paren_depth += 1
 					elif c == ")":
-						if depth == 0:
+						if paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
 							break
-						depth -= 1
-					elif depth == 0:
-						if c == "," or c == ";" or c == "\n" or c == "}":
+						if paren_depth > 0:
+							paren_depth -= 1
+					elif c == "[":
+						bracket_depth += 1
+					elif c == "]":
+						if paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
 							break
+						if bracket_depth > 0:
+							bracket_depth -= 1
+					elif c == "{":
+						brace_depth += 1
+					elif c == "}":
+						if paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
+							break
+						if brace_depth > 0:
+							brace_depth -= 1
+					elif paren_depth == 0 and bracket_depth == 0 and brace_depth == 0 and (c == "," or c == ";" or c == "\n"):
+						break
 					j += 1
 				var expr := s.substr(expr_start, j - expr_start).strip_edges()
 				_add(tokens, s, anchor_state, "FUNC", expr, start_line, start_col, i, j)
@@ -332,7 +384,7 @@ static func lex(src) -> Array:
 		# identifier / keyword
 		if _is_letter(ch) or ch == "_":
 			j = i
-			while j < n and (_is_letter(s[j]) or _is_digit(s[j]) or s[j] == "_"):
+			while j < n and _is_ident_part(s[j]):
 				j += 1
 			var lexeme := s.substr(i, j - i)
 			var kw: String = KEYWORDS.get(lexeme, "")
