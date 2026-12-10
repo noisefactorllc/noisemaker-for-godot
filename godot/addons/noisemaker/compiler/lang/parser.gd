@@ -107,6 +107,17 @@ func _type_at(i: int) -> String:
 func _tok(i: int):
 	return tokens[i] if (i >= 0 and i < tokens.size()) else null
 
+static func _node_loc(token) -> Dictionary:
+	var t_line = _get_token_prop(token, "line", null)
+	var t_col = _get_token_prop(token, "col", null)
+	var has_loc: bool = (typeof(t_line) == TYPE_INT or typeof(t_line) == TYPE_FLOAT) and (typeof(t_col) == TYPE_INT or typeof(t_col) == TYPE_FLOAT)
+	return {"line": int(t_line), "col": int(t_col)} if has_loc else {}
+
+static func _loc_of(node):
+	if node is Dictionary and node.get("loc") is Dictionary:
+		return node.get("loc")
+	return {}
+
 static func _format_coords(token) -> String:
 	var t_line = _get_token_prop(token, "line", null)
 	var t_col = _get_token_prop(token, "col", null)
@@ -1060,7 +1071,12 @@ func _parse_call():
 	_expect("RPAREN", "Expect ')'")
 	if _err:
 		return {}
-	var call := {"type": "Call", "name": name_token.lexeme, "args": args}
+	var call := {
+		"type": "Call",
+		"name": name_token.lexeme,
+		"args": args,
+		"loc": {"line": _get_token_prop(name_token, "line"), "col": _get_token_prop(name_token, "col")},
+	}
 	if keyword:
 		call["kwargs"] = kwargs
 
@@ -1124,7 +1140,7 @@ func _parse_additive():
 		var right = _parse_multiplicative()
 		var l := _to_number(node)
 		var r := _to_number(right)
-		node = {"type": "Number", "value": (l + r if op == "PLUS" else l - r)}
+		node = {"type": "Number", "value": (l + r if op == "PLUS" else l - r), "loc": _loc_of(node)}
 	return node
 
 func _parse_multiplicative():
@@ -1134,7 +1150,7 @@ func _parse_multiplicative():
 		var right = _parse_unary()
 		var l := _to_number(node)
 		var r := _to_number(right)
-		node = {"type": "Number", "value": (l * r if op == "STAR" else l / r)}
+		node = {"type": "Number", "value": (l * r if op == "STAR" else l / r), "loc": _loc_of(node)}
 	return node
 
 func _parse_unary():
@@ -1144,7 +1160,7 @@ func _parse_unary():
 	if _peek().type == "MINUS":
 		_advance()
 		var val = _parse_unary()
-		return {"type": "Number", "value": -_to_number(val)}
+		return {"type": "Number", "value": -_to_number(val), "loc": _loc_of(val)}
 	return _parse_primary()
 
 func _parse_primary():
@@ -1152,10 +1168,10 @@ func _parse_primary():
 	match token.type:
 		"NUMBER":
 			_advance()
-			return {"type": "Number", "value": token.lexeme.to_float()}
+			return {"type": "Number", "value": token.lexeme.to_float(), "loc": _node_loc(token)}
 		"STRING":
 			_advance()
-			return {"type": "String", "value": token.lexeme}
+			return {"type": "String", "value": token.lexeme, "loc": _node_loc(token)}
 		"HEX":
 			_advance()
 			var hex: String = token.lexeme.substr(1)
@@ -1176,7 +1192,7 @@ func _parse_primary():
 				g = float(hex.substr(2, 2).hex_to_int())
 				b = float(hex.substr(4, 2).hex_to_int())
 				a = float(hex.substr(6, 2).hex_to_int()) / 255.0
-			return {"type": "Color", "value": [r / 255.0, g / 255.0, b / 255.0, a]}
+			return {"type": "Color", "value": [r / 255.0, g / 255.0, b / 255.0, a], "loc": _node_loc(token)}
 		"LBRACKET":
 			var start_token = token
 			_advance()
@@ -1214,14 +1230,14 @@ func _parse_primary():
 			return {"type": "Func", "src": token.lexeme}
 		"TRUE":
 			_advance()
-			return {"type": "Boolean", "value": true}
+			return {"type": "Boolean", "value": true, "loc": _node_loc(token)}
 		"FALSE":
 			_advance()
-			return {"type": "Boolean", "value": false}
+			return {"type": "Boolean", "value": false, "loc": _node_loc(token)}
 		"IDENT":
 			if token.lexeme == "Math" and _type_at(current + 1) == "DOT" and _type_at(current + 2) == "IDENT" and _tok(current + 2) != null and _tok(current + 2).lexeme == "PI":
 				_advance(); _advance(); _advance()
-				return {"type": "Number", "value": PI}
+				return {"type": "Number", "value": PI, "loc": _node_loc(token)}
 			if _type_at(current + 1) == "LPAREN" or _has_call_after_dot(current):
 				var chain = _parse_chain("expression")
 				return chain[0] if chain.size() == 1 else {"type": "Chain", "chain": chain}
