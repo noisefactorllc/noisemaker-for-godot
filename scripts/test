@@ -32,6 +32,7 @@ ENGINE_FREE=(
 	parity.test_export_kit_workflow
 	parity.test_ensure_compare_python
 	parity.test_harness_contract
+	parity.test_convert_definitions_validation
 	parity.test_kit_release
 	parity.test_parity_summary
 	parity.test_scripts_test_modes
