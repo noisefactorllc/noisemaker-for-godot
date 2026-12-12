@@ -62,6 +62,53 @@ class CompilerAutomationTests(unittest.TestCase):
             payload = json.loads(marker_line[len(marker) :])
             return {Path(path).name: payload[str(path)] for path in paths}
 
+    def test_element_ids_survive_validation_without_becoming_uniforms(self):
+        source = '''search synth, filter, synth3d
+noise(_id: "pond").invert(_id: "flip").write(o1, _id: "out")
+read(surface: o1, _id: "again").write(o0)
+noise3d().write3d(vol0, geo0, _id: "volume")
+read3d(tex3d: vol0, geo: geo0, _id: "readVolume").write(o2)
+render(o0)
+'''
+        validated = self._dump("_validate_dump.gd", {"ids.dsl": source})["ids.dsl"]
+        self.assertTrue(validated["ok"], validated)
+        self.assertEqual(validated["out"]["diagnostics"], [])
+        steps = [step for plan in validated["out"]["plans"] for step in plan["chain"]]
+        self.assertEqual(
+            [(step["op"], step["args"]["_id"]) for step in steps if "_id" in step["args"]],
+            [("synth.noise", "pond"), ("filter.invert", "flip"), ("_write", "out"),
+             ("_read", "again"), ("_write3d", "volume"), ("_read3d", "readVolume")],
+        )
+        graph = self._dump("_graph_dump.gd", {"ids.dsl": source})["ids.dsl"]
+        self.assertTrue(graph["ok"], graph)
+        for render_pass in graph["out"]["passes"]:
+            self.assertNotIn("_id", render_pass.get("uniforms", {}))
+
+    def test_invalid_element_ids_are_refused_with_s001(self):
+        # 2.x refuses an _id that is not a quoted identifier of letters, digits
+        # and '_' starting with a letter (reference validator useKeyName, S001).
+        programs = {
+            f"id-{index}.dsl": f'search synth\nnoise(_id: {value}).write(o0)\nrender(o0)'
+            for index, value in enumerate(['5', '"9a"', '"a-b"', '""', 'pond', '"_a"'])
+        }
+        results = self._dump("_validate_dump.gd", programs)
+        self.assertEqual(len(results), len(programs))
+        for name, result in results.items():
+            diagnostics = result["out"]["diagnostics"]
+            self.assertTrue(diagnostics, name)
+            self.assertEqual({d["code"] for d in diagnostics}, {"S001"}, (name, diagnostics))
+            self.assertEqual({d["severity"] for d in diagnostics}, {"error"}, (name, diagnostics))
+
+    def test_read_chain_argument_reports_the_value_location(self):
+        source = 'search synth, filter, mixer\nnoise().write(o1)\nnoise().blendMode(tex: read(o1).invert()).write(o0)\nrender(o0)'
+        result = self._dump("_validate_dump.gd", {"read-chain.dsl": source})["read-chain.dsl"]
+        self.assertTrue(result["ok"], result)
+        errors = result["out"]["diagnostics"]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(errors[0]["severity"], "error")
+        self.assertIn("tex", errors[0]["message"])
+        self.assertEqual(errors[0]["location"], {"line": 3, "column": 24})
+
     def test_selected_descriptors_survive_validation(self):
         source = r'''
             search synth
@@ -986,7 +1033,7 @@ class CompilerAutomationTests(unittest.TestCase):
                 self.assertIn("start", diag["span"])
                 self.assertIn("end", diag["span"])
 
-    def test_number_coercion_diagnostics_represent_unavailable_locations_explicitly(self):
+    def test_number_coercion_diagnostics_use_available_source_locations(self):
         cases = [
             ("binary add left number right output", "search synth\nlet x = 1 + o0", None, None),
             ("binary add left call right number", "search synth\nlet x = diagProbe() + 1", {"line": 2, "column": 9}, None),
@@ -1089,6 +1136,162 @@ class CompilerAutomationTests(unittest.TestCase):
         self.assertIsInstance(cell_pass["viewport"], dict)
         self.assertEqual(cell_pass["viewport"]["width"], {"param": "volumeSize", "default": 64})
         self.assertEqual(cell_pass["viewport"]["height"], {"param": "volumeSize", "power": 2, "default": 4096})
+
+
+    def test_comments_and_trailing_array_comma_preserve_arguments(self):
+        source = """search synth
+noise(/* before key */ scaleX: /* before value */ [10, /* element */ 20,],
+    // next keyword
+    seed: 7 /* before close */).write(o0)
+render(o0)
+"""
+        output = self._dump("_validate_dump.gd", {"comments.dsl": source})["comments.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["out"]["diagnostics"], [])
+        args = output["out"]["plans"][0]["chain"][0]["args"]
+        self.assertEqual(args["scaleX"], [10, 20])
+        self.assertEqual(args["seed"], 7)
+
+    def test_call_and_literal_source_locations_survive_arithmetic(self):
+        source = 'search synth\nsolid(#804020, -1 + 2 * 3).write(o0)\nrender(o0)\n'
+        output = self._dump("_parse_dump.gd", {"locations.dsl": source})["locations.dsl"]
+        self.assertTrue(output["ok"], output)
+        call = output["ast"]["plans"][0]["chain"][0]
+        self.assertEqual(call.get("loc"), {"line": 2, "col": 1})
+        self.assertEqual(call["args"][0].get("loc"), {"line": 2, "col": 7})
+        self.assertEqual(call["args"][1]["value"], 5)
+        self.assertEqual(call["args"][1].get("loc"), {"line": 2, "col": 17})
+
+    def test_excess_positionals_warn_without_rejecting_the_program(self):
+        source = 'search synth\nsolid(#804020, 0.5, 9).write(o0)\nrender(o0)\n'
+        output = self._dump("_validate_dump.gd", {"excess.dsl": source})["excess.dsl"]
+        self.assertTrue(output["ok"], output)
+        diagnostics = output["out"]["diagnostics"]
+        self.assertEqual(len(diagnostics), 1, diagnostics)
+        self.assertEqual(diagnostics[0]["code"], "S009")
+        self.assertEqual(diagnostics[0]["severity"], "warning")
+        self.assertEqual(diagnostics[0]["location"], {"line": 2, "column": 21})
+        self.assertEqual(output["out"]["plans"][0]["chain"][0]["args"]["alpha"], 0.5)
+
+    def test_let_call_diagnostics_use_the_call_site(self):
+        source = 'search synth, points\nlet follow = flow(fieldTex: o1)\nnoise().follow().write(o0)\nrender(o0)\n'
+        output = self._dump("_validate_dump.gd", {"alias.dsl": source})["alias.dsl"]
+        self.assertTrue(output["ok"], output)
+        diagnostics = output["out"]["diagnostics"]
+        self.assertEqual(len(diagnostics), 1, diagnostics)
+        self.assertEqual(diagnostics[0]["code"], "S007", diagnostics)
+        self.assertEqual(diagnostics[0].get("location"), {"line": 3, "column": 9})
+
+    def test_stable_let_positionals_keep_their_parameter_indexes(self):
+        source = 'search synth\nlet paint = solid(alpha: 0.25)\npaint(#804020, 0.75).write(o0)\nrender(o0)\n'
+        output = self._dump("_validate_dump.gd", {"indexes.dsl": source})["indexes.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["out"]["diagnostics"], [])
+        args = output["out"]["plans"][0]["chain"][0]["args"]
+        self.assertEqual(args["alpha"], 0.25)
+        for value, expected in zip(args["color"], [128 / 255, 64 / 255, 32 / 255, 1]):
+            self.assertAlmostEqual(value, expected)
+
+    def test_experimental_mixed_and_object_arguments_remain_rejected(self):
+        programs = {
+            "mixed.dsl": 'search synth\nsolid(#fff, alpha: 0.5).write(o0)\nrender(o0)\n',
+            "object.dsl": 'search synth\nsolid({r: 1}).write(o0)\nrender(o0)\n',
+        }
+        outputs = self._dump("_parse_dump.gd", programs)
+        for name, output in outputs.items():
+            with self.subTest(name=name):
+                self.assertFalse(output["ok"], output)
+                self.assertEqual(output["diagnostic"]["severity"], "error")
+
+    def test_color_vector_constructors_preserve_components_and_bad_arity_falls_back(self):
+        source = r'''
+            search synth, filter
+            solid(color: vec3(0.3, 0.2, 0.25)).write(o0)
+            solid(color: vec4(0.3, 0.2, 0.25, 0.4)).write(o1)
+            solid(color: [0.2, 0.4, 0.6]).tint(color: vec3(0.3, 0.2, 0.25), alpha: 1, mode: 0).write(o2)
+            solid(color: vec2(0.3, 0.2)).write(o3)
+            solid(color: vec3(0.3, 0.2)).write(o4)
+            solid(color: vec3(0.3, 0.2, 0.25, 0.4)).write(o5)
+            solid(color: vec4(0.3, 0.2, 0.25)).write(o6)
+            solid(color: vec4(0.3, 0.2, 0.25, 0.4, 1)).write(o7)
+            render(o0)
+        '''
+        output = self._dump("_validate_dump.gd", {"color_ctors.dsl": source})["color_ctors.dsl"]
+
+        self.assertTrue(output["ok"])
+        self.assertEqual([diag["code"] for diag in output["out"]["diagnostics"]], ["S002"] * 5)
+        plans = output["out"]["plans"]
+        self.assertEqual(plans[0]["chain"][0]["args"]["color"], [0.3, 0.2, 0.25])
+        self.assertEqual(plans[1]["chain"][0]["args"]["color"], [0.3, 0.2, 0.25, 0.4])
+        self.assertEqual(plans[2]["chain"][1]["args"]["color"], [0.3, 0.2, 0.25])
+        for index in range(3, 8):
+            self.assertEqual(plans[index]["chain"][0]["args"]["color"], [0.5, 0.5, 0.5])
+
+    def test_constructor_kwargs_forms_are_rejected_at_parse(self):
+        programs = {
+            "vec3_kwargs.dsl": 'search synth\nsolid(color: vec3(0.3, 0.2, 0.25, bogus: 1)).write(o0)\nrender(o0)\n',
+            "vec4_kwargs.dsl": 'search synth\nsolid(color: vec4(0.3, 0.2, 0.25, 0.4, bogus: 1)).write(o0)\nrender(o0)\n',
+        }
+        outputs = self._dump("_parse_dump.gd", programs)
+        for name, output in outputs.items():
+            with self.subTest(name=name):
+                self.assertFalse(output["ok"], output)
+                self.assertEqual(output["diagnostic"]["code"], "P007")
+                self.assertEqual(output["diagnostic"]["severity"], "error")
+
+
+    def test_keyword_table_inherited_names_lex_as_identifiers(self):
+        names = ["toString", "valueOf", "constructor", "hasOwnProperty", "__proto__"]
+        lexemes = self._dump("_lex_dump.gd", {f"{name}.lex.dsl": name for name in names})
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual([token["type"] for token in lexemes[f"{name}.lex.dsl"]], ["IDENT", "EOF"])
+
+    def test_a_member_segment_through_an_inherited_name_lexes_as_identifiers(self):
+        lexemes = self._dump("_lex_dump.gd", {"member.lex.dsl": "oscKind.toString"})
+        self.assertEqual(
+            [token["type"] for token in lexemes["member.lex.dsl"]],
+            ["IDENT", "DOT", "IDENT", "EOF"],
+        )
+
+    def test_reserved_words_still_lex_as_keywords(self):
+        source = "let render write write3d true false if elif else break continue return search subchain"
+        lexemes = self._dump("_lex_dump.gd", {"reserved.lex.dsl": source})
+        self.assertEqual(
+            [token["type"] for token in lexemes["reserved.lex.dsl"]],
+            [
+                "LET", "RENDER", "WRITE", "WRITE3D", "TRUE", "FALSE", "IF", "ELIF",
+                "ELSE", "BREAK", "CONTINUE", "RETURN", "SEARCH", "SUBCHAIN", "EOF",
+            ],
+        )
+
+    def test_keyword_table_inherited_names_bind_as_let_variables(self):
+        names = ["toString", "valueOf", "constructor", "hasOwnProperty", "__proto__"]
+        programs = {
+            f"bind_{name}.dsl": f"search synth\nlet {name} = 2\nnoise(scaleX: {name}).write(o0)\nrender(o0)\n"
+            for name in names
+        }
+        outputs = self._dump("_validate_dump.gd", programs)
+        for name in names:
+            with self.subTest(name=name):
+                output = outputs[f"bind_{name}.dsl"]
+                self.assertTrue(output["ok"], output)
+                self.assertEqual(output["out"]["diagnostics"], [])
+                bound = output["out"]["plans"][0]["chain"][0]["args"]["scaleX"]
+                self.assertEqual(bound["_varRef"], name)
+                self.assertEqual(bound["value"], 2)
+
+    def test_an_unknown_inherited_member_reaches_condition_validation(self):
+        source = "search synth\nnoise().write(o0)\nif (oscKind.toString) { noise().write(o1) }\nrender(o0)\n"
+        output = self._dump("_validate_dump.gd", {"cond.dsl": source})["cond.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(
+            [
+                {"code": diag["code"], "severity": diag["severity"], "message": diag["message"]}
+                for diag in output["out"]["diagnostics"]
+            ],
+            [{"code": "S001", "severity": "error", "message": "Unknown enum path: 'oscKind.toString'"}],
+        )
 
 
 if __name__ == "__main__":

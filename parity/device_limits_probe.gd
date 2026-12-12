@@ -118,6 +118,8 @@ render(o0)
 		return
 	print("DEVICE_LIMITS_TEST: PASS texture_limit=", reported_texture_limit,
 		" probed_color_budget=", probed_color_budget)
+	# Free the local RenderingDevice (and every RID the backend still holds)
+	# before the engine tears down, so exit does not abort on leaked GPU state.
 	backend.close()
 	rd.free()
 	quit(0)

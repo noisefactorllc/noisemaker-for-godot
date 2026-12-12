@@ -88,6 +88,33 @@ func _init() -> void:
 				cycle, with_alias, without_alias])
 			return
 
+		# Graph-swap reclamation (reference swapGraph, upstream 4478591d):
+		# alternating two graphs on one backend reclaims what the swapped-out
+		# graph owned — every switch must return to that graph's steady count,
+		# the count a backend reaches rendering it repeatedly.
+		var swap_backend = Backend.new()
+		swap_backend.setup(rd, "res://addons/noisemaker", Vector2i(64, 64))
+		swap_backend.render(adjust_graph, 0.25)
+		swap_backend.render(adjust_graph, 0.25)
+		var adjust_steady := int(swap_backend.tracked_handle_count())
+		swap_backend.render(feedback_graph, 0.25)
+		var feedback_first := int(swap_backend.tracked_handle_count())
+		swap_backend.render(feedback_graph, 0.25)
+		var feedback_steady := int(swap_backend.tracked_handle_count())
+		swap_backend.render(adjust_graph, 0.25)
+		var adjust_again := int(swap_backend.tracked_handle_count())
+		swap_backend.render(feedback_graph, 0.25)
+		var feedback_again := int(swap_backend.tracked_handle_count())
+		swap_backend.close()
+		if feedback_first != feedback_steady:
+			_fail("first feedback render after the swap retained %d handles vs steady %d (cycle %d)" % [
+				feedback_first, feedback_steady, cycle])
+			return
+		if adjust_again != adjust_steady or feedback_again != feedback_steady:
+			_fail("graph swap did not reclaim the swapped-out graph's handles: adjust %d vs %d, feedback %d vs %d (cycle %d)" % [
+				adjust_again, adjust_steady, feedback_again, feedback_steady, cycle])
+			return
+
 		# Consumer-owned texture injection (the frame-export probe's "probe"
 		# scenario): a texture the consumer allocated is aliased into the
 		# backend's texture map and survives teardown — the backend must free

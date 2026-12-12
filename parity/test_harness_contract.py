@@ -5,6 +5,7 @@ import os
 import hashlib
 import importlib.util
 import json
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -806,7 +807,7 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
         self.assertIn("UNIVERSE MISMATCH", result.stdout)
         self.assertIn("chrome", result.stdout)
 
-    def _shim_path_without_xvfb(self):
+    def _shim_path_without_xvfb(self, system="Linux"):
         """A PATH directory holding every host executable except xvfb-run
         and Xvfb, so a test can reach the no-wrapper branch of run.sh's
         window-session guard on hosts that ship xvfb-run."""
@@ -816,16 +817,21 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
             if not element or not os.path.isdir(element):
                 continue
             for name in os.listdir(element):
-                if name in ("xvfb-run", "Xvfb"):
+                if name in ("xvfb-run", "Xvfb", "uname"):
                     continue
                 if (shim / name).exists():
                     continue
                 target = os.path.join(element, name)
                 if os.path.isfile(target) and os.access(target, os.X_OK):
                     try:
-                        os.symlink(target, shim / name)
+                        launcher = shim / name
+                        launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n')
+                        launcher.chmod(0o755)
                     except OSError:
                         pass
+        uname = shim / "uname"
+        uname.write_text(f'#!/bin/sh\nprintf "%s\\n" {shlex.quote(system)}\n')
+        uname.chmod(0o755)
         return str(shim)
 
     def _run_with_fake_renderer(self, renderer_exit):
@@ -880,7 +886,7 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
         )
         renderer.chmod(0o755)
         env = {k: v for k, v in os.environ.items()
-               if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "NM_WINDOW_CMD")}
         env["PATH"] = self._shim_path_without_xvfb()
         env["GODOT"] = str(renderer)
         env["NM_RENDER_BOUND_MS"] = "1000"
@@ -916,8 +922,12 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
         )
         renderer.chmod(0o755)
         env = {k: v for k, v in os.environ.items()
-               if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "NM_WINDOW_CMD")}
         env["GODOT"] = str(renderer)
+        env["PATH"] = self._shim_path_without_xvfb()
+        xvfb = Path(env["PATH"]) / "xvfb-run"
+        xvfb.write_text('#!/bin/sh\n[ "$1" != -a ] || shift\nDISPLAY=:fixture exec "$@"\n')
+        xvfb.chmod(0o755)
         # The bound covers xvfb-run's Xvfb startup as well as the render.
         env["NM_RENDER_BOUND_MS"] = "30000"
 
@@ -931,6 +941,29 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
         display = (self.tmp / "renderer-display").read_text()
         self.assertTrue(display, "the render must run under a virtual display")
         self.assertNotEqual(result.returncode, 124, result.stdout + result.stderr)
+
+    def test_darwin_launches_directly_without_a_display_variable(self):
+        parity = self.tmp / "parity"
+        (parity / "out").mkdir(parents=True)
+        shutil.copy2(REPO / "parity" / "run.sh", parity / "run.sh")
+        shutil.copy2(REPO / "parity" / "ensure_compare_python.sh",
+                     parity / "ensure_compare_python.sh")
+        for suffix in ("graph.json", "golden.png"):
+            (parity / "out" / f"chrome.{suffix}").touch()
+        renderer = self.tmp / "fake-godot"
+        renderer.write_text(f'#!/bin/sh\ntouch {shlex.quote(str(self.tmp / "launched"))}\n')
+        renderer.chmod(0o755)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "NM_WINDOW_CMD")}
+        env.update(PATH=self._shim_path_without_xvfb("Darwin"),
+                   GODOT=str(renderer), NM_RENDER_BOUND_MS="1000")
+        result = subprocess.run(
+            ["bash", str(parity / "run.sh"), "chrome", "0", "0.999"],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertTrue((self.tmp / "launched").exists(), result.stdout + result.stderr)
+        self.assertNotEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertNotIn("no window session", result.stdout + result.stderr)
 
     def test_gate_render_guard_skipped_when_a_window_session_exists(self):
         """With a window session the guard must not fire: the render proceeds
@@ -1083,6 +1116,154 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("0/3 pass", result.stdout)
+
+
+class ShadeHeadlessContractTests(unittest.TestCase):
+    """The golden mint's launch-mode default and its SwiftShader guard.
+
+    The headless shell renders WebGL2 with SwiftShader, and a SwiftShader
+    golden invalidates the comparison (parity/README.md, "Mint goldens on the
+    GPU"). The mint and scripts/parity-summary must resolve the same
+    SHADE_HEADLESS default, and a windowed mint that still reports SwiftShader
+    must fail instead of writing a software golden.
+    """
+
+    MODULE = (REPO / "parity" / "shade-headless.mjs").as_uri()
+
+    def _run_node(self, script):
+        return subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True, text=True,
+        )
+
+    def _resolve(self, env, platform):
+        return self._run_node(
+            f"import {{ resolveShadeHeadless }} from {json.dumps(self.MODULE)}\n"
+            f"console.log(resolveShadeHeadless({json.dumps(env)}, {json.dumps(platform)}))\n"
+        )
+
+    def test_linux_defaults_windowed_only_with_a_window_server(self):
+        self.assertEqual(self._resolve({"DISPLAY": ":99"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(
+            self._resolve({"WAYLAND_DISPLAY": "wayland-0"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(self._resolve({}, "Linux").stdout.strip(), "1")
+
+    def test_macos_and_windows_default_windowed(self):
+        self.assertEqual(self._resolve({}, "darwin").stdout.strip(), "0")
+        self.assertEqual(self._resolve({}, "win32").stdout.strip(), "0")
+
+    def test_explicit_value_always_wins(self):
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "1", "DISPLAY": ":99"}, "Linux").stdout.strip(),
+            "1")
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "0"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "false"}, "Linux").stdout.strip(), "0")
+        self.assertEqual(
+            self._resolve({"SHADE_HEADLESS": "true"}, "Linux").stdout.strip(), "1")
+        # An empty value is not a decision: the context default applies.
+        self.assertEqual(self._resolve({"SHADE_HEADLESS": ""}, "Linux").stdout.strip(), "1")
+
+    def _violation(self, headless, renderer):
+        return self._run_node(
+            "import { swiftShaderViolation } from " + json.dumps(self.MODULE) + "\n"
+            f"console.log(swiftShaderViolation({json.dumps(headless)}, {json.dumps(renderer)}))\n"
+        )
+
+    def test_windowed_swiftshader_mint_fails_named(self):
+        result = self._violation("0", "ANGLE (Google, SwiftShader, OpenGL 4.1.0)")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SwiftShader", result.stdout)
+        self.assertIn("SHADE_HEADLESS=1", result.stdout)
+
+    def test_headless_shell_swiftshader_mint_is_the_documented_software_path(self):
+        for headless in ("1", "true", None):
+            result = self._violation(headless, "ANGLE (Google, SwiftShader)")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "null", headless)
+
+    def test_windowed_gpu_renderer_passes(self):
+        result = self._violation(
+            "0", "ANGLE (NVIDIA, NVIDIA RTX 4000 Ada Generation Direct3D11 vs_5_0)")
+        self.assertEqual(result.stdout.strip(), "null")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_windowed_gpu_renderers_from_each_platform_pass(self):
+        for renderer in (
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti (0x00002489) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA RTX 4000 Ada Generation (0x000027B0)), NVIDIA)",
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)",
+            "ANGLE (Apple, ANGLE Metal Renderer: Apple M10, Unspecified Version)",
+            "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (AMD, AMD Radeon RX 6800 XT (0x000073BF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        ):
+            result = self._violation("0", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "null", renderer)
+
+    def test_windowed_swiftshader_vulkan_device_fails_named(self):
+        result = self._violation(
+            "0",
+            "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), "
+            "SwiftShader driver)")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("reports SwiftShader", result.stdout)
+        self.assertIn("SHADE_HEADLESS=1", result.stdout)
+
+    def test_windowed_mint_with_an_unknown_renderer_fails_named(self):
+        # A renderer string that does not name a hardware GPU is no proof of
+        # GPU provenance: a masked string, a software rasterizer other than
+        # SwiftShader, or a device this guard does not know.
+        for renderer in (
+            "WebKit WebGL",
+            "ANGLE (Mesa, llvmpipe (LLVM 15.0.7, 256 bits), OpenGL 4.5)",
+            "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "ANGLE (Mesa, softpipe, OpenGL 3.3)",
+            "Unknown Future Device 9000",
+        ):
+            result = self._violation("0", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("is not identified as a hardware GPU", result.stdout, renderer)
+            self.assertIn("SHADE_HEADLESS=1", result.stdout, renderer)
+
+    def test_headless_shell_mint_is_not_judged_for_any_renderer(self):
+        for renderer in ("WebKit WebGL", "Unknown Future Device 9000", None):
+            result = self._violation("1", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "null", repr(renderer))
+
+    def test_windowed_mint_without_renderer_evidence_fails_named(self):
+        for renderer in (None, "", "   "):
+            result = self._violation("0", renderer)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no WebGL2 renderer", result.stdout, repr(renderer))
+
+    def test_mint_wires_the_default_and_enforces_the_guard_before_any_golden(self):
+        source = (REPO / "parity" / "export-and-render.mjs").read_text()
+        self.assertIn(
+            "process.env.SHADE_HEADLESS = process.env.SHADE_HEADLESS ?? resolveShadeHeadless()",
+            source)
+        self.assertIn("swiftShaderViolation(process.env.SHADE_HEADLESS", source)
+        guard = source.index("swiftShaderViolation(")
+        # Every capture path writes its golden after the guard: the single
+        # frame, the timed samples, and the external overlays (which only
+        # mirror pipeline textures, but still must not precede the check).
+        self.assertLess(guard, source.index("writeFileSync(sp, buf)"))
+        self.assertLess(guard, source.index("writeFileSync(pngPath"))
+        self.assertLess(guard, source.index("page.evaluate(resetReferenceState"))
+
+    def test_mint_reports_the_probed_renderer_for_evidence(self):
+        source = (REPO / "parity" / "export-and-render.mjs").read_text()
+        self.assertIn("[parity] golden renderer:", source)
+
+    def test_windowed_linux_mint_matches_the_candidates_vulkan_backend(self):
+        source = (REPO / "parity" / "export-and-render.mjs").read_text()
+        self.assertIn("'--use-angle=vulkan'", source)
+        self.assertLess(
+            source.index("'--use-angle=vulkan'"),
+            source.index("browser = await chromiumLaunch(merged)"),
+        )
 
 
 class AddonNoticeTests(unittest.TestCase):

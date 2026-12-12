@@ -94,6 +94,9 @@ select_suites() {
 		path="parity/${module}.py"
 		matched=0
 		for c in "${changed[@]}"; do
+			[[ "$c" == "$path" ]] && matched=1
+		done
+		for c in "${changed[@]}"; do
 			if grep -qF -e "$c" -e "$(basename "$c")" "$path"; then
 				matched=1
 				break
@@ -173,9 +176,10 @@ check_classification() {
 }
 
 # Run unittest names; fail on any failure, error, skip, expected failure,
-# unexpected success, or an empty run.
+# unexpected success, or an empty run. UNITTEST_PYTHON names another
+# interpreter for one group; python3 on PATH is the default.
 run_unittest() {
-	python3 -c '
+	"${UNITTEST_PYTHON:-python3}" -c '
 import sys
 import unittest
 
@@ -192,10 +196,11 @@ print(
         len(result.unexpectedSuccesses),
     )
 )
+permitted_skip_reasons = {"Metal shader compiler requires macOS"}
 clean = (
     result.testsRun > 0
     and result.wasSuccessful()
-    and not result.skipped
+    and all(reason in permitted_skip_reasons for _, reason in result.skipped)
     and not result.expectedFailures
 )
 sys.exit(0 if clean else 1)
@@ -233,7 +238,25 @@ bound_ms () { # $1 = milliseconds; rest = command
 	local rc
 	if command -v timeout >/dev/null 2>&1; then timeout -k 10 "$(( $1 / 1000 ))" "${@:2}"; rc=$?
 	elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 10 "$(( $1 / 1000 ))" "${@:2}"; rc=$?
-	elif command -v node >/dev/null 2>&1; then BOUND_MS="$1" node -e 'const{spawnSync}=require("child_process");const r=spawnSync(process.argv[1],process.argv.slice(2),{stdio:"inherit",timeout:Number(process.env.BOUND_MS),killSignal:"SIGKILL"});process.exit(r.status===null?124:r.status)' "${@:2}"; rc=$?
+	elif command -v node >/dev/null 2>&1; then BOUND_MS="$1" node -e '
+	  const { spawn } = require("child_process")
+	  const posix = process.platform !== "win32"
+	  const child = spawn(process.argv[1], process.argv.slice(2), { stdio: "inherit", detached: posix })
+	  let result = null
+	  const stop = code => {
+	      if (result !== null) return
+	      result = code
+	      try {
+	          if (posix) process.kill(-child.pid, "SIGKILL")
+	          else child.kill("SIGKILL")
+	      } catch (error) { if (error.code !== "ESRCH") throw error }
+	  }
+	  const timer = setTimeout(() => stop(124), Number(process.env.BOUND_MS))
+	  process.on("SIGINT", () => stop(130))
+	  process.on("SIGTERM", () => stop(143))
+	  child.on("error", () => { result = 124; clearTimeout(timer) })
+	  child.on("close", code => { clearTimeout(timer); process.exitCode = result ?? code ?? 124 })
+	  ' "${@:2}"; rc=$?
 	else "${@:2}"; rc=$?
 	fi
 	[ "$rc" -eq 137 ] && rc=124
@@ -303,7 +326,19 @@ run_godot_windowed() {
 	require_python
 	[[ -n "${GODOT:-}" ]] || fail "--godot-windowed needs GODOT=<path to a Godot 4.7 binary>"
 	[[ -x "$GODOT" ]] || fail "GODOT is not an executable file: $GODOT"
-	echo "== Godot windowed suites"
+	# The windowed suites read images with numpy and pillow
+	# (parity/test_tiled_render.py). parity/README.md keeps those in
+	# parity/.venv, not in the system python3, so resolve the interpreter the
+	# way the comparator does: parity/.venv, else a python3 that imports both,
+	# else a provisioned parity/.venv. Then this mode needs no extra
+	# environment.
+	local PY=""
+	# shellcheck source=../parity/ensure_compare_python.sh
+	source "$ROOT/parity/ensure_compare_python.sh" "$ROOT" \
+		|| fail "the windowed suites need numpy and pillow, and parity/ensure_compare_python.sh could not provide them (see parity/out/venv-provision.log)"
+	"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+		|| fail "the windowed suites' interpreter must be Python 3.11 or newer (found $("$PY" --version 2>&1) at $PY)"
+	echo "== Godot windowed suites (python: $PY)"
 	local godot_windowed=()
 	while IFS= read -r line; do godot_windowed+=("$line"); done < <(select_suites "${GODOT_WINDOWED[@]}" | shard_select)
 	clear_shard_env
@@ -311,7 +346,7 @@ run_godot_windowed() {
 		echo "== Godot windowed suites: this shard has no suites to run"
 		exit 0
 	fi
-	run_unittest "${godot_windowed[@]}"
+	UNITTEST_PYTHON="$PY" run_unittest "${godot_windowed[@]}"
 }
 
 check_classification

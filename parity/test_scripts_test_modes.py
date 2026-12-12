@@ -18,11 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "test"
 
 
-def run_script(*args, godot=None):
+def run_script(*args, godot=None, pythonpath=None):
     env = {key: value for key, value in os.environ.items()
            if key not in ("GODOT", "NM_CHANGED_FILES", "NM_SHARD_COUNT", "NM_SHARD_INDEX")}
     if godot is not None:
         env["GODOT"] = godot
+    if pythonpath is not None:
+        env["PYTHONPATH"] = pythonpath
     # scripts/test checks the python3 on PATH; use the interpreter running this suite.
     env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
     return subprocess.run([str(SCRIPT), *args], cwd=ROOT, env=env,
@@ -53,9 +55,20 @@ class WindowedModeTests(unittest.TestCase):
             stub = Path(tmp) / "godot"
             stub.write_text("#!/bin/sh\nexit 1\n")
             stub.chmod(0o755)
-            result = run_script("--godot-windowed", godot=str(stub))
+            # Stand-in numpy and PIL packages let the interpreter resolution
+            # (parity/ensure_compare_python.sh) settle on this python3 without
+            # provisioning parity/.venv over the network.
+            for package in ("numpy", "PIL"):
+                (Path(tmp) / package).mkdir()
+                (Path(tmp) / package / "__init__.py").write_text("")
+            result = run_script("--godot-windowed", godot=str(stub), pythonpath=tmp)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output[-4000:])
+        # The mode names the interpreter it resolved: parity/.venv's python
+        # when the checkout has one, else this python3.
+        chosen = re.search(r"^== Godot windowed suites \(python: (.+)\)$", output, re.M)
+        self.assertIsNotNone(chosen, output[-4000:])
+        self.assertTrue(chosen.group(1).endswith(("python3", "python", "python.exe")), chosen.group(1))
         ran = re.search(r"^SUMMARY: ran=(\d+) ", output, re.M)
         self.assertIsNotNone(ran, output[-4000:])
         self.assertGreater(int(ran.group(1)), 0)
@@ -72,6 +85,24 @@ class WindowedModeTests(unittest.TestCase):
         self.assertIn('select_suites "${GODOT_WINDOWED[@]}"', body.group(1))
         self.assertRegex(body.group(1), r'run_unittest "\$\{godot_windowed\[@\]\}"')
         self.assertRegex(text, r"(?m)^\t--godot-windowed\)\n\t\trun_godot_windowed\n")
+
+    def test_windowed_mode_runs_under_the_comparator_interpreter(self):
+        # The windowed suites import numpy and pillow (test_tiled_render), which
+        # parity/README.md keeps in parity/.venv. The mode resolves that
+        # interpreter with the comparator's own resolver before it runs the
+        # group, and runs the group under it, so it needs no extra environment.
+        text = SCRIPT.read_text()
+        body = re.search(r"^run_godot_windowed\(\) \{\n(.*?)^\}", text, re.S | re.M).group(1)
+        resolve = body.find('source "$ROOT/parity/ensure_compare_python.sh" "$ROOT"')
+        run = body.find('UNITTEST_PYTHON="$PY" run_unittest "${godot_windowed[@]}"')
+        self.assertGreaterEqual(resolve, 0, "run_godot_windowed does not resolve the comparator interpreter")
+        self.assertGreater(run, resolve, "the windowed group does not run under the resolved interpreter")
+        self.assertIn('"${UNITTEST_PYTHON:-python3}" -c', text)
+        # The other groups keep python3 on PATH.
+        for group in ("run_engine_free", "run_godot_headless"):
+            other = re.search(rf"^{group}\(\) \{{\n(.*?)^\}}", text, re.S | re.M)
+            self.assertIsNotNone(other, group)
+            self.assertNotIn("UNITTEST_PYTHON", other.group(1), group)
 
 
 if __name__ == "__main__":

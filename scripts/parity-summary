@@ -64,7 +64,25 @@ bound_ms () { # $1 = milliseconds; rest = command
   # browser or engine launch always ends the bounded command.
   if command -v timeout >/dev/null 2>&1; then timeout -k 10 "$(( $1 / 1000 ))" "${@:2}"; rc=$?
   elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 10 "$(( $1 / 1000 ))" "${@:2}"; rc=$?
-  else BOUND_MS="$1" node -e 'const{spawnSync}=require("child_process");const r=spawnSync(process.argv[1],process.argv.slice(2),{stdio:"inherit",timeout:Number(process.env.BOUND_MS),killSignal:"SIGKILL"});process.exit(r.status===null?124:r.status)' "${@:2}"; rc=$?
+  else BOUND_MS="$1" node -e '
+    const { spawn } = require("child_process")
+    const posix = process.platform !== "win32"
+    const child = spawn(process.argv[1], process.argv.slice(2), { stdio: "inherit", detached: posix })
+    let result = null
+    const stop = code => {
+        if (result !== null) return
+        result = code
+        try {
+            if (posix) process.kill(-child.pid, "SIGKILL")
+            else child.kill("SIGKILL")
+        } catch (error) { if (error.code !== "ESRCH") throw error }
+    }
+    const timer = setTimeout(() => stop(124), Number(process.env.BOUND_MS))
+    process.on("SIGINT", () => stop(130))
+    process.on("SIGTERM", () => stop(143))
+    child.on("error", () => { result = 124; clearTimeout(timer) })
+    child.on("close", code => { clearTimeout(timer); process.exitCode = result ?? code ?? 124 })
+    ' "${@:2}"; rc=$?
   fi
   # The escalation kill makes timeout(1) exit 137 (128+SIGKILL), not 124;
   # the bound's named-failure contract is 124, so map the kill back.
@@ -212,7 +230,7 @@ if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   # HEAD AND a clean tree — a dirty or tampered cache is re-cloned, never
   # trusted. The swap is locked so concurrent invocations cannot move the
   # cache out from under each other.
-  PIN=b631fc2c37d75f4cedbdc5e760486f7ecd3a2ca8
+  PIN=0c96a71abdf2808309865741390d8dec71b87ba4
   CACHE="${PARITY_REFERENCE_CACHE:-${TMPDIR:-/tmp}/noisemaker-reference}"
   export NM_REFERENCE_ROOT="$CACHE"
   usable=0
@@ -316,6 +334,32 @@ if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   fi
   diag "[REFERENCE] using $NM_REFERENCE_ROOT"
 fi
+
+# The mint must run on the GPU wherever a window can open (parity/README.md,
+# "Mint goldens on the GPU"): the headless shell renders WebGL2 with
+# SwiftShader, and SwiftShader goldens push isolated rounding differences
+# across whole images. Resolve the default here, before the browser install,
+# so the installed build matches the launch mode the mint itself resolves
+# (the same rule lives in parity/shade-headless.mjs): windowed where a window
+# server exists (macOS and Windows sessions always have one; Linux needs
+# DISPLAY or WAYLAND_DISPLAY), headless shell elsewhere. An explicit
+# SHADE_HEADLESS still wins.
+resolve_shade_headless_default () {
+  if [ -n "${SHADE_HEADLESS:-}" ]; then return 0; fi
+  case "$(uname -s)" in
+    Darwin*|Windows*|MINGW*|CYGWIN*) SHADE_HEADLESS=0 ;;
+    Linux)
+      if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        SHADE_HEADLESS=0
+      else
+        SHADE_HEADLESS=1
+      fi
+      ;;
+    *) SHADE_HEADLESS=1 ;;
+  esac
+  export SHADE_HEADLESS
+}
+resolve_shade_headless_default
 
 # The minting harness launches Chromium through playwright. A prepared
 # reference checkout can carry the playwright module without the browser
@@ -515,10 +559,19 @@ mint_case () {
       # A stalled browser mint would otherwise burn the engine command's
       # whole deadline silently; bound it (see bound_ms above) so the stall
       # exits as a named failure early, in time for the mint phase.
-      if ! bound_ms 90000 node "$ROOT/parity/export-and-render.mjs" "$prog" "$ROOT/parity/out" \
-          "${mint_args[@]}" > "$ROOT/parity/out/$case.mint.log" 2>&1; then
-        if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
-          tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
+      mint_once () {
+        bound_ms 90000 node "$ROOT/parity/export-and-render.mjs" "$prog" \
+          "$ROOT/parity/out" "${mint_args[@]}" > "$ROOT/parity/out/$case.mint.log" 2>&1
+      }
+      if ! mint_once; then
+        sleep 2
+        if ! mint_once; then
+          sleep 5
+          if ! mint_once; then
+            if ! rm -f "$gold" "$graph" "$ROOT/parity/out/$case.golden.t"*.png; then
+              tagj "[SKIP] $case: failed mint left artifacts that could not be cleared"
+            fi
+          fi
         fi
       fi
     fi
@@ -648,24 +701,6 @@ run_case () {
   done
 }
 
-# Phase 1: mints overlap (bounded), each captured in its own log.
-mint_jobs="${NM_CASE_JOBS:-8}"
-mint_pids=()
-for case in "${CASES[@]}"; do
-  mint_case "$case" > "$ROOT/parity/out/$case.mintphase.log" 2>&1 &
-  mint_pids+=($!)
-  if [ "${#mint_pids[@]}" -ge "$mint_jobs" ]; then
-    if ! wait -n 2>/dev/null; then wait; mint_pids=(); else
-      mint_pids=("${mint_pids[@]:1}")
-    fi
-  fi
-done
-wait
-
-# The comparator's python environment must be ready before the first render:
-# it provisioned in the background (overlapping the reference provisioning
-# and the mints), so wait on its sentinel — earlier reaps can invalidate the
-# pid — and fail named, not silently, if it failed or ran out of time.
 if [ -n "$COMPARE_PY_PID" ]; then
   i=0
   while [ ! -f "${COMPARE_PY_DONE:-/nonexistent}" ] \
@@ -678,6 +713,24 @@ if [ -n "$COMPARE_PY_PID" ]; then
     exit 124
   fi
 fi
+
+# Phase 1: mints overlap (bounded), each captured in its own log.
+mint_jobs="${NM_CASE_JOBS:-8}"
+case "${SHADE_HEADLESS:-1}" in
+  0|false) mint_jobs=1 ;;
+  *) : ;;
+esac
+mint_pids=()
+for case in "${CASES[@]}"; do
+  mint_case "$case" > "$ROOT/parity/out/$case.mintphase.log" 2>&1 &
+  mint_pids+=($!)
+  if [ "${#mint_pids[@]}" -ge "$mint_jobs" ]; then
+    if ! wait -n 2>/dev/null; then wait; mint_pids=(); else
+      mint_pids=("${mint_pids[@]:1}")
+    fi
+  fi
+done
+wait
 
 # One cold engine launch pays the engine's startup and import cost. The
 # native profile's three required cases each paid it again, and on a slow

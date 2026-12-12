@@ -144,6 +144,7 @@ var _effect_defs := {}
 var _synth_cache := {}      # "ns/fn" -> synthesized layout
 var render_surface_tex := ""
 var _time := 0.25
+var _has_time_reference := false
 var _render_scale := 1.0
 # Tiled-export context (the reference's calculateTileGrid): when set, fullResolution
 # reports the full render size and tileOffset the current tile canvas's origin in
@@ -151,9 +152,7 @@ var _render_scale := 1.0
 # ZERO disables tiling (fullResolution == screen, tileOffset == 0).
 var _tile_full_resolution := Vector2i.ZERO
 var _tile_offset := Vector2.ZERO
-# Timed-sampling mode (stateful-sim parity, reference 30s/5s): real per-frame deltaTime
-# and frame index, threaded into _engine_value. Both stay 0 on the default single-frame
-# path, so the 90 isolation effects render byte-identically.
+# Normalized frame delta and frame index, threaded into _engine_value.
 var _delta_time := 0.0
 var _frame_index := 0
 var sink_manager := SinkManager.new({"onError": _report_sink_error})
@@ -165,6 +164,10 @@ var _closed := false
 # externally-owned render surface for sink/export submission — see the frame-export
 # probe's "probe" texture) and remains its owner (ownership contract).
 var _owned_textures := {}
+# Graph-swap reclamation (reference compiler.js swapGraph -> Pipeline
+# .pruneReplacedResources, upstream 4478591d): texture ids the last-allocated
+# graph owns. The next allocate_textures() frees what that graph leaves behind.
+var _active_texture_ids := {}
 
 # Double-buffered "ping-pong" surfaces (reference/04 §6/§8/§10). A `global_<name>`
 # texId that is BOTH read and written by passes gets a physical read/write texture
@@ -407,6 +410,7 @@ func close(options := {}) -> void:
 	_vbuf = RID()
 	_mip_shader = RID()
 	_owned_textures.clear()
+	_active_texture_ids.clear()
 	sink_manager.close(options)
 
 # Runtime-fed 128-sample audio buffers used by synth/scope and synth/spectrum. Callers may
@@ -684,7 +688,7 @@ func _ensure_default_mesh_texture(tex_id: String) -> bool:
 	_tex_fmt[tex_id] = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	return true
 
-func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
+func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}, min_dim: int = 1) -> int:
 	# Subset of reference/04 §9 resolveDimension. number | "screen"/"auto"/
 	# "input"/"resolution" | "N%" | {screenDivide,default} | {scale,clamp} |
 	# {param,paramDefault}. True per-pass "input" sizing is staged; at top level
@@ -694,13 +698,13 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 	# PARITY: screenDivide uses ROUND; param/scale use FLOOR (§9). Divisor/param values come
 	# from the merged pass uniforms (e.g. zoom_chain_0).
 	if typeof(d) == TYPE_FLOAT or typeof(d) == TYPE_INT:
-		return max(1, int(d))
+		return max(min_dim, int(d))
 	if typeof(d) == TYPE_STRING:
 		var s := str(d)
 		if s == "screen" or s == "auto" or s == "input" or s == "resolution":
 			return screen_size
 		if s.ends_with("%"):
-			return max(1, int(floor(screen_size * s.substr(0, s.length() - 1).to_float() / 100.0)))
+			return max(min_dim, int(floor(screen_size * s.substr(0, s.length() - 1).to_float() / 100.0)))
 	if typeof(d) == TYPE_DICTIONARY:
 		if d.has("screenDivide"):
 			var key := str(d["screenDivide"])
@@ -713,7 +717,7 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 				div = d.get("default", 1)
 			if div == null or float(div) == 0.0:
 				div = d.get("default", 1)
-			return max(1, int(round(screen_size / float(div))))
+			return max(min_dim, int(round(screen_size / float(div))))
 		if d.has("scale"):
 			var c := int(floor(screen_size * float(d["scale"])))
 			if d.has("clamp"):
@@ -722,7 +726,7 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 					c = max(c, int(cl["min"]))
 				if cl.has("max"):
 					c = min(c, int(cl["max"]))
-			return max(1, c)
+			return max(min_dim, c)
 		if d.has("param"):
 			var pk := str(d["param"])
 			var has_param := uniforms.has(pk) and uniforms[pk] != null
@@ -749,7 +753,7 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 						val = float(val) * float(d["multiply"])
 					if d.has("power"):
 						val = pow(float(val), float(d["power"]))
-			return max(1, int(floor(float(val))))
+			return max(min_dim, int(floor(float(val))))
 	# Unknown dimension forms keep the historical screen-size fallback (no new
 	# rejection of previously accepted input), but surface it as a structured
 	# diagnostic instead of pure silence. An absent spec is a default, not an
@@ -763,7 +767,45 @@ func _resolve_dim(d, screen_size: int, uniforms: Dictionary = {}) -> int:
 			{"stage": "dimension", "spec": key, "fallback": "screen"})
 	return screen_size
 
+# Port of reference Pipeline.resolvePassViewport (upstream 96f336c6): resolve an
+# authored pass viewport spec to {x, y, w, h} numbers. An already-numeric
+# x/y/w/h spec passes through unchanged (legacy contract for manually
+# constructed graph passes). Origins coalesce missing/null to 0 and resolve
+# with a 0 minimum; sizes keep the 1 minimum and default to the pipeline
+# dimensions. Resolution uses the pass's current uniforms so param-driven
+# viewports track the frame's uniform values.
+func resolve_pass_viewport(spec: Dictionary, width: int, height: int,
+		uniforms: Dictionary) -> Dictionary:
+	var sx = spec.get("x")
+	var sy = spec.get("y")
+	var sw = spec.get("w")
+	var sh = spec.get("h")
+	if _finite_number(sx) and _finite_number(sy) and _finite_number(sw) and _finite_number(sh):
+		return {"x": sx, "y": sy, "w": sw, "h": sh}
+	var wspec = sw if sw != null else spec.get("width")
+	var hspec = sh if sh != null else spec.get("height")
+	return {
+		"x": _resolve_dim(0 if sx == null else sx, width, uniforms, 0),
+		"y": _resolve_dim(0 if sy == null else sy, height, uniforms, 0),
+		"w": width if wspec == null else _resolve_dim(wspec, width, uniforms),
+		"h": height if hspec == null else _resolve_dim(hspec, height, uniforms),
+	}
+
+func _resolved_pass_uniforms(p: Dictionary) -> Dictionary:
+	var pass_u: Dictionary = p.get("uniforms", {})
+	if pass_u.is_empty():
+		return {}
+	var uniform_specs: Dictionary = p.get("uniformSpecs", {})
+	var resolved := {}
+	for k in pass_u:
+		resolved[k] = resolve_uniform_value(pass_u[k], _time, uniform_specs.get(k))
+	return resolved
+
 func allocate_textures(graph: Dictionary) -> void:
+	# Snapshot the previous graph's owned texture ids BEFORE any map is
+	# cleared: after this graph's allocation, everything it leaves behind is
+	# reclaimed (reference swapGraph's pre-swap snapshot, upstream 4478591d).
+	var previous_texture_ids: Dictionary = _active_texture_ids
 	_clamp_graph_volume_sizes(graph, _max_texture_size_2d)
 	_apply_mrt_format_budget(graph, _max_color_bytes_per_sample)
 	_surfaces.clear()
@@ -881,6 +923,107 @@ func allocate_textures(graph: Dictionary) -> void:
 			if t != "none":
 				_ensure_tex(t)
 	_refresh_mip_targets(graph)
+	# The swap's own reclamation (reference swapGraph's success path, upstream
+	# 4478591d): programs no pass renders with go first, then everything the
+	# swapped-out graph owned that this graph does not.
+	_prune_unreferenced_programs(graph)
+	var active_texture_ids := _collect_graph_texture_ids(graph)
+	_prune_replaced_textures(previous_texture_ids, active_texture_ids)
+	_active_texture_ids = active_texture_ids
+
+# Backend texture ids the current graph layout owns: declared texture ids,
+# every pass input/output id (the undeclared-id fallback allocates those too),
+# the render surface and the read/write halves of every double-buffered
+# surface. Pooled members alias ids that are themselves owned ids, so alias
+# targets need no separate collection. (Reference Pipeline
+# .collectGraphTextureIds, upstream 4478591d.)
+func _collect_graph_texture_ids(graph: Dictionary) -> Dictionary:
+	var ids := {}
+	for tex_id in graph.get("textures", {}):
+		ids[str(tex_id)] = true
+	for p in graph.get("passes", []):
+		for k in p.get("outputs", {}):
+			ids[str(p["outputs"][k])] = true
+		for k in p.get("inputs", {}):
+			var t := str(p["inputs"][k])
+			if t != "none":
+				ids[t] = true
+	var rs = graph.get("renderSurface", null)
+	if rs != null:
+		ids["global_" + str(rs)] = true
+	for bare in _surfaces:
+		ids[str(_surfaces[bare]["read"])] = true
+		ids[str(_surfaces[bare]["write"])] = true
+	return ids
+
+# Reclaim GPU resources the previous graph owned and the current one does not.
+# Only ids in previous_texture_ids are candidates, and a texture whose RID is
+# shared with a live id (pooled-alias leftovers from the previous plan) drops
+# its map entry instead of the shared storage. Runtime-managed textures — the
+# depth texture, the black texture, mip scratch — are keyed outside this set
+# and are never touched, and the default mesh fixtures survive a swap like the
+# reference's mesh surfaces do. (Reference Pipeline.pruneReplacedResources,
+# upstream 4478591d.)
+func _prune_replaced_textures(previous_texture_ids: Dictionary, active: Dictionary) -> void:
+	if previous_texture_ids.is_empty():
+		return
+	var active_rids := {}
+	for tex_id in active:
+		var rid: RID = _textures.get(str(tex_id), RID())
+		if rid.is_valid():
+			active_rids[rid] = true
+	var freed := {}
+	for tex_id in previous_texture_ids:
+		if active.has(tex_id) or not _textures.has(tex_id):
+			continue
+		var base_id: String = str(tex_id).get_slice("_chain_", 0)
+		if base_id == "global_mesh0_positions" or base_id == "global_mesh0_normals":
+			continue
+		var rid: RID = _textures[tex_id]
+		if not rid.is_valid() or active_rids.has(rid) or freed.has(rid):
+			# A live, foreign or already-released shared record: drop only
+			# this id's alias entry.
+			_textures.erase(tex_id)
+			continue
+		freed[rid] = true
+		_free_owned(rid)
+		_textures.erase(tex_id)
+
+# Cache key a pass's compiled program uses; execute_pass derives the same key
+# before _get_shader, so pruning references exactly what execution caches.
+func _pass_cache_key(p: Dictionary) -> String:
+	if str(p.get("passType", "effect")) == "blit":
+		return "blit"
+	var ns := str(p.get("namespace"))
+	var fn := str(p.get("func"))
+	var prog := str(p.get("progName", fn))
+	return ns + "/" + fn + "/" + prog + _defines_key(p.get("defines", {}))
+
+# Release compiled programs no pass of `graph` renders with. The __mip
+# resample shader is a fixed runtime global and survives graph swaps. (Reference
+# Pipeline.pruneUnreferencedPrograms + backend releaseProgram, upstream
+# 4478591d; the reference's scene_ runtime programs have no port counterpart.)
+func _prune_unreferenced_programs(graph: Dictionary) -> void:
+	var referenced := {}
+	for p in graph.get("passes", []):
+		referenced[_pass_cache_key(p)] = true
+	for key in _shaders.keys():
+		if referenced.has(key) or key == "__mip":
+			continue
+		# Dependency order (see close()): the program's render pipelines share
+		# the shader's cache key prefix and die before their shader, which
+		# releaseProgram destroys together with the program's shader modules.
+		var prefix: String = str(key) + ":"
+		for pkey in _pipelines.keys():
+			if str(pkey).begins_with(prefix):
+				var pipeline: RID = _pipelines[pkey]
+				_pipelines.erase(pkey)
+				if pipeline.is_valid():
+					rd.free_rid(pipeline)
+		var shader: RID = _shaders[key]
+		_shaders.erase(key)
+		if shader.is_valid():
+			rd.free_rid(shader)
 
 # ---- Texture pooling (reference pipeline.js) ----
 
@@ -1588,7 +1731,7 @@ func _get_shader(cache_key: String, vert_src: String, frag_src: String) -> RID:
 # per-pass `blend: ['src','dst']` array (e.g. pointsBillboardRender's alpha deposit
 # 'ONE'/'ONE_MINUS_SRC_ALPHA') names a WebGL blendFunc pair; map both color and alpha.
 func _blend_factor(name: String) -> int:
-	match name.to_upper():
+	match name.to_upper().replace("-", "_"):
 		"ONE":
 			return RenderingDevice.BLEND_FACTOR_ONE
 		"ZERO":
@@ -1706,6 +1849,8 @@ func _resolve_count(p: Dictionary) -> int:
 					src_id = t
 					break
 		var d: Vector2i = _tex_dims.get(src_id, Vector2i(0, 0))
+		if p.get("drawMode") == "triangles" and (d.x <= 0 or d.y <= 0):
+			return 3
 		return d.x * d.y
 	return max(0, int(c))
 
@@ -2497,11 +2642,10 @@ func execute_pass(p: Dictionary) -> bool:
 	var ptype := str(p.get("passType", "effect"))
 	var draw_mode := str(p.get("drawMode", ""))
 	var is_custom_draw := draw_mode == "points" or draw_mode == "billboards" or draw_mode == "triangles"
-	var cache_key := ""
+	var cache_key := _pass_cache_key(p)
 	var frag_src := ""
 	var vert_src := FULLSCREEN_VS
 	if ptype == "blit":
-		cache_key = "blit"
 		frag_src = BLIT_FS
 	else:
 		var ns := str(p.get("namespace"))
@@ -2520,7 +2664,6 @@ func execute_pass(p: Dictionary) -> bool:
 		# own Params block in the .glsl; injecting one too would duplicate it.
 		if not _has_layout(def, p):
 			inject += _synth_header(_synth_layout(ns, fn, def.get("globals", {})))
-		cache_key = ns + "/" + fn + "/" + prog + _defines_key(defs)
 		frag_src = _inject_after_version(raw_frag, inject)
 		# Agent deposit passes carry a custom vertex stage (gl_VertexIndex scatter); the
 		# same UBO/defines are injected into it so the VS can read params + sample state.
@@ -2651,16 +2794,64 @@ func execute_pass(p: Dictionary) -> bool:
 			set0_uniforms.append(u)
 	var set0 := rd.uniform_set_create(set0_uniforms, shader, 0)
 
-	# Custom draws preserve the previous attachment contents: point/billboard deposits
-	# accumulate and mesh triangles draw over their preceding background clear pass.
+	var has_viewport: bool = p.get("viewport") is Dictionary
+	var viewport_region := Rect2()
+	var full_region := Rect2(Vector2.ZERO, Vector2(output_size))
+	if has_viewport:
+		var vp := resolve_pass_viewport(p["viewport"], screen.x, screen.y, _resolved_pass_uniforms(p))
+		p["viewportResolved"] = vp
+		viewport_region = Rect2(float(vp["x"]), float(vp["y"]), float(vp["w"]), float(vp["h"]))
+
+	# Custom draws and viewport passes without `clear: true` preserve the
+	# previous attachment contents: point/billboard deposits accumulate, mesh
+	# triangles draw over their preceding background clear pass, and partial
+	# viewport passes leave pixels outside the viewport untouched. When a
+	# viewport pass explicitly sets `clear: true` with a sub-region, clear the
+	# full framebuffer first so Vulkan and Metal both clear outside the region.
+	var clears := PackedColorArray()
+	for _i in n_attach:
+		clears.append(Color(0, 0, 0, 0))
+	var explicit_clear := bool(p.get("clear", false))
+	var empty_viewport := has_viewport and (viewport_region.size.x <= 0.0 or viewport_region.size.y <= 0.0)
+	if has_viewport and explicit_clear and (empty_viewport or viewport_region != full_region):
+		var cdl := rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears)
+		if cdl == -1:
+			var cdlmsg := "draw_list_begin clear failed (-1): " + cache_key
+			push_error(cdlmsg)
+			last_shader_diagnostic = _shader_diag.make({
+				"code": ShaderDiagnostics.DIAGNOSTIC_CODES["DRAW_LIST"],
+				"backend": "renderingdevice",
+				"stage": "draw",
+				"program": cache_key,
+				"detail": cdlmsg,
+			})
+			rd.free_rid(fb)
+			rd.free_rid(set0)
+			if ubo.is_valid():
+				rd.free_rid(ubo)
+			return false
+		rd.draw_list_end()
+	if empty_viewport:
+		rd.free_rid(fb)
+		rd.free_rid(set0)
+		if ubo.is_valid():
+			rd.free_rid(ubo)
+		return true
+
 	var dl: int
 	if is_custom_draw:
 		var draw_flags := RenderingDevice.DRAW_CLEAR_DEPTH if is_mesh else 0
-		dl = rd.draw_list_begin(fb, draw_flags, PackedColorArray(), 1.0)
+		if has_viewport and explicit_clear and viewport_region == full_region:
+			dl = rd.draw_list_begin(
+				fb, draw_flags | RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears, 1.0, 0, viewport_region)
+		else:
+			dl = rd.draw_list_begin(fb, draw_flags, PackedColorArray(), 1.0, 0, viewport_region)
+	elif has_viewport:
+		if explicit_clear and viewport_region == full_region:
+			dl = rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears, 1.0, 0, viewport_region)
+		else:
+			dl = rd.draw_list_begin(fb, 0, PackedColorArray(), 1.0, 0, viewport_region)
 	else:
-		var clears := PackedColorArray()
-		for _i in n_attach:
-			clears.append(Color(0, 0, 0, 0))
 		dl = rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, clears)
 	if dl == -1:
 		# draw_list_begin returns -1 on failure (validation/format rejection on
@@ -2769,12 +2960,19 @@ func _has_feedback(graph: Dictionary) -> bool:
 				return true
 	return false
 
+func _update_render_time(normalized_time: float) -> void:
+	_delta_time = normalized_time - _time if _has_time_reference else 0.0
+	if _delta_time < 0.0:
+		_delta_time += 1.0
+	_time = normalized_time
+	_has_time_reference = true
+
 func render(graph: Dictionary, normalized_time: float = 0.25, presentation_timestamp: float = -1.0) -> void:
 	if _closed:
 		push_error("Noisemaker backend is closed")
 		return
 	apply_legacy_edition(graph)
-	_time = normalized_time
+	_update_render_time(normalized_time)
 	allocate_textures(graph)
 	# Feedback/state graphs (read-before-write, or any double-buffered surface) need the
 	# reference's settle count (8 frames at the pinned time, reference/04 §10). Otherwise a
@@ -2783,6 +2981,8 @@ func render(graph: Dictionary, normalized_time: float = 0.25, presentation_times
 	_passes_executed = 0
 	_passes_skipped = 0
 	for _frame in frames:
+		if _frame > 0:
+			_update_render_time(normalized_time)
 		_begin_frame()
 		for p in graph.get("passes", []):
 			if _should_skip_pass(p):
@@ -2813,7 +3013,7 @@ func render(graph: Dictionary, normalized_time: float = 0.25, presentation_times
 
 # Timed multi-sample render for stateful sims (reference 30s/5s sampling). Steps a real
 # per-frame deltaTime (1/600 normalized = one 60fps frame in the 10s loop) so fluid/feedback
-# sims actually EVOLVE — the single-frame render() pins deltaTime=0, freezing them at the seed.
+# sims evolve independently of wall-clock timing.
 # Snapshots the render surface every `sample_every` frames; returns the sampled Images in order.
 func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> Array:
 	if _closed:
@@ -2825,6 +3025,7 @@ func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> 
 	var samples := []
 	for frame in range(1, total_frames + 1):
 		_time = fposmod(float(frame) * dt, 1.0)
+		_has_time_reference = true
 		_delta_time = dt
 		_frame_index = frame
 		_begin_frame()

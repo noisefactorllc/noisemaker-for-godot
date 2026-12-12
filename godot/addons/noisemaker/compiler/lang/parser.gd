@@ -144,11 +144,15 @@ func _type_at(i: int) -> String:
 func _tok(i: int):
 	return tokens[i] if (i >= 0 and i < tokens.size()) else null
 
+# A node's source location: each of the token's coordinates that it has, as the
+# reference's {line, col} object serializes when a coordinate is undefined.
 static func _node_loc(token) -> Dictionary:
-	var t_line = _get_token_prop(token, "line", null)
-	var t_col = _get_token_prop(token, "col", null)
-	var has_loc: bool = (typeof(t_line) == TYPE_INT or typeof(t_line) == TYPE_FLOAT) and (typeof(t_col) == TYPE_INT or typeof(t_col) == TYPE_FLOAT)
-	return {"line": int(t_line), "col": int(t_col)} if has_loc else {}
+	var loc := {}
+	for prop in ["line", "col"]:
+		var value = _get_token_prop(token, prop, null)
+		if typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT:
+			loc[prop] = int(value)
+	return loc
 
 static func _loc_of(node):
 	if node is Dictionary and node.get("loc") is Dictionary:
@@ -888,10 +892,14 @@ func _parse_write_call() -> Dictionary:
 			var msg := "write() requires an explicit surface reference (e.g., o0, o1, xyz0, vel0, rgba0, mesh0, none) %s" % [_format_coords(t)]
 			_record_diagnostic("P005", msg, t)
 			return {}
+		var element_id = _parse_write_id()
 		_expect("RPAREN", "Expect ')'")
 		if _err:
 			return {}
-		return {"type": "Write", "surface": surface, "loc": {"line": token_line, "col": token_col}}
+		var node := {"type": "Write", "surface": surface, "loc": {"line": token_line, "col": token_col}}
+		if element_id != null:
+			node["_id"] = element_id
+		return node
 	elif token_type == "WRITE3D":
 		_advance()  # consume 'write3d'
 		_expect("LPAREN", "Expect '('")
@@ -928,14 +936,27 @@ func _parse_write_call() -> Dictionary:
 			var msg2 := "Expected geo reference in write3d() %s" % [_format_coords(t2)]
 			_record_diagnostic("P005", msg2, t2)
 			return {}
+		var element_id = _parse_write_id()
 		_expect("RPAREN", "Expect ')'")
 		if _err:
 			return {}
-		return {"type": "Write3D", "tex3d": tex3d, "geo": geo, "loc": {"line": token_line, "col": token_col}}
+		var node := {"type": "Write3D", "tex3d": tex3d, "geo": geo, "loc": {"line": token_line, "col": token_col}}
+		if element_id != null:
+			node["_id"] = element_id
+		return node
 	var t_fallback = _peek()
 	var fallback_msg := "Expected write or write3d %s" % [_format_coords(t_fallback)]
 	_record_diagnostic("P005", fallback_msg, t_fallback)
 	return {}
+
+func _parse_write_id():
+	if _peek().type != "COMMA" or _type_at(current + 1) != "IDENT" \
+			or _tok(current + 1).lexeme != "_id" or _type_at(current + 2) != "COLON":
+		return null
+	_advance()
+	var kwargs := {}
+	_parse_kwarg(kwargs)
+	return kwargs.get("_id")
 
 const SUBCHAIN_KEYS := ["name", "id"]
 
@@ -1087,6 +1108,10 @@ func _parse_from_namespace_keyword():
 		ident["position"] = pos.duplicate()
 	return ident
 
+func _skip_comments() -> void:
+	while _peek().type == "COMMENT":
+		_advance()
+
 func _parse_call():
 	var name_token = _expect("IDENT", "Expected identifier")
 	# Inline namespace syntax (e.g., nd.noise()) is forbidden.
@@ -1106,8 +1131,10 @@ func _parse_call():
 	var keyword := false
 	var positional := false
 	var allow_mixed: bool = name_token.lexeme == "midi" or name_token.lexeme == "audio"
+	_skip_comments()
 	if _peek().type != "RPAREN":
 		while true:
+			_skip_comments()
 			if _peek().type == "IDENT" and _type_at(current + 1) == "COLON":
 				if positional and not allow_mixed:
 					var t = _peek()
@@ -1131,9 +1158,11 @@ func _parse_call():
 				args.push_back(from_namespace if from_namespace != null else _parse_arg())
 				if _err:
 					return {}
+			_skip_comments()
 			if _peek().type != "COMMA":
 				break
 			_advance()
+			_skip_comments()
 			if _peek().type == "RPAREN":
 				break
 	_expect("RPAREN", "Expect ')'")
@@ -1143,7 +1172,7 @@ func _parse_call():
 		"type": "Call",
 		"name": name_token.lexeme,
 		"args": args,
-		"loc": {"line": _get_token_prop(name_token, "line"), "col": _get_token_prop(name_token, "col")},
+		"loc": _node_loc(name_token),
 	}
 	if keyword:
 		call["kwargs"] = kwargs
@@ -1174,6 +1203,8 @@ func _parse_call():
 		var sk = kwargs.get("_skip")
 		if sk is Dictionary and sk.get("type") == "Boolean" and sk.get("value") == true:
 			node["_skip"] = true
+		if kwargs.has("_id"):
+			node["_id"] = kwargs["_id"]
 		return node
 	if lexeme == "read3d":
 		var tex3d = _arg(args, 0)
@@ -1186,6 +1217,8 @@ func _parse_call():
 		var sk = kwargs.get("_skip")
 		if sk is Dictionary and sk.get("type") == "Boolean" and sk.get("value") == true:
 			node["_skip"] = true
+		if kwargs.has("_id"):
+			node["_id"] = kwargs["_id"]
 		return node
 	return call
 
@@ -1265,11 +1298,17 @@ func _parse_primary():
 			var start_token = token
 			_advance()
 			var elements: Array = []
+			_skip_comments()
 			if _peek().type != "RBRACKET":
 				elements.push_back(_parse_arg())
+				_skip_comments()
 				while _peek().type == "COMMA":
 					_advance()
+					_skip_comments()
+					if _peek().type == "RBRACKET":
+						break
 					elements.push_back(_parse_arg())
+					_skip_comments()
 			if _peek().type != "RBRACKET":
 				var t = _peek()
 				var msg := "Expected ']' %s" % [_format_coords(t)]
@@ -1382,6 +1421,7 @@ func _to_number(node) -> float:
 func _parse_kwarg(obj: Dictionary) -> void:
 	var key = _expect("IDENT", "Expected identifier").lexeme
 	_expect("COLON", "Expect ':'")
+	_skip_comments()
 	if not EXPR_START.has(_peek().type):
 		var t = _peek()
 		var msg := "Expected expression after '=' %s" % [_format_coords(t)]

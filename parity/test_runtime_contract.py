@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """GPU-free Godot regression tests for runtime contracts."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -25,6 +26,116 @@ class RuntimeContractTests(unittest.TestCase):
                 text=True,
                 timeout=30,
             )
+
+    def test_let_bound_colors_keep_components_through_keyword_overrides(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+            const Registry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Lexer = preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser = preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Validator = preload("res://addons/noisemaker/compiler/lang/validator.gd")
+            func _init():
+                var reg = Registry.new()
+                reg.load_all()
+                reg._register_effect({"namespace": "synth", "func": "rgbprobe", "globals": {
+                    "r": {"type": "float", "default": 0.0},
+                    "g": {"type": "float", "default": 0.0},
+                    "b": {"type": "float", "default": 0.0},
+                    "a": {"type": "float", "default": 0.9}},
+                    "passes": [{"program": "main", "inputs": {"inputTex": "inputTex"}}]})
+                var cases = {}
+                for call in ["t()", "t(_skip: false)", 't(_id: "x")', "t(r: 0.25)", "t(g: 0.25)", "t(b: 0.25)"]:
+                    var source = "search synth\\nlet t = rgbprobe(#804020)\\nnoise()." + call + ".write(o0)\\nrender(o0)"
+                    cases[call] = Validator.new(reg).validate(Parser.new().parse_tokens(Lexer.lex(source)))
+                var extra = {
+                    "nested": "let t = rgbprobe(#804020)\\nlet u = t(g: 0.25)\\nnoise().u()",
+                    "indexed": 'let t = rgbprobe(#804020, 0.5, 0.6, 0.7)\\nnoise().t(_id: "x")',
+                    "boundary": "let t = rgbprobe(g: 0.25)\\nnoise().t(#804020)"}
+                for label in extra:
+                    var source = "search synth\\n" + extra[label] + ".write(o0)\\nrender(o0)"
+                    cases[label] = Validator.new(reg).validate(Parser.new().parse_tokens(Lexer.lex(source)))
+                print("COLOR_TEST:", JSON.stringify(cases))
+                quit(0)
+        ''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("COLOR_TEST:"))
+        for call, output in json.loads(line.removeprefix("COLOR_TEST:")).items():
+            if call == "boundary":
+                self.assertEqual([diag["code"] for diag in output["diagnostics"]], ["S002"], call)
+            else:
+                self.assertEqual(output["diagnostics"], [], call)
+            args = next(step["args"] for step in output["plans"][0]["chain"] if step["op"] == "synth.rgbprobe")
+            expected = [0x80 / 255, 0x40 / 255, 0x20 / 255]
+            if call in ["t(r: 0.25)", "t(g: 0.25)", "t(b: 0.25)"]:
+                expected[["r", "g", "b"].index(call[2])] = 0.25
+            elif call == "nested":
+                expected[1] = 0.25
+            elif call == "boundary":
+                expected = [0, 0.25, 0]
+            for component, value in zip(["r", "g", "b"], expected):
+                self.assertAlmostEqual(args[component], value, msg=call)
+            self.assertAlmostEqual(args["a"], 0.7 if call == "indexed" else 0.9, msg=call)
+
+    def test_storage_texture_targets_are_scoped_and_allocated(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+            const Registry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Orchestrator = preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+            func _init():
+                var reg = Registry.new()
+                reg.load_all()
+                var cases = {}
+                for target in ["work", "outputTex"]:
+                    var definition = {"namespace": "synth", "func": "storageProbe", "starter": true,
+                        "globals": {}, "passes": [{"program": "fill", "type": "compute",
+                        "storageTextures": {"outputBuffer": target}}]}
+                    if target == "work":
+                        definition["textures"] = {"work": {"width": "100%", "height": "100%", "format": "rgba8unorm"}}
+                        definition["outputTex"] = "work"
+                    reg._register_effect(definition)
+                    for suffix in ["", ".invert()"]:
+                        cases[target + suffix] = Orchestrator.new(reg).build_graph("search synth, filter\\nstorageProbe()" + suffix + ".write(o0)\\nrender(o0)")
+                print("STORAGE_TEST:", JSON.stringify(cases))
+                quit(0)
+        ''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("STORAGE_TEST:"))
+        for label, graph in json.loads(line.removeprefix("STORAGE_TEST:")).items():
+            self.assertNotIn("compileError", graph, label)
+            first = graph["passes"][0]
+            target = first["storageTextures"]["outputBuffer"]
+            expected = "node_0_work" if label.startswith("work") else "node_0_out" if label.endswith("invert()") else "global_o0"
+            self.assertEqual(target, expected, label)
+            self.assertEqual(first["outputs"], first["storageTextures"])
+            if not target.startswith("global_"):
+                self.assertIn("storage", graph["textures"][target]["usage"], label)
+            if label.endswith("invert()"):
+                self.assertIn(target, graph["passes"][1]["inputs"].values(), label)
+
+    def test_normalized_frame_delta_handles_zero_and_loop_seams(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+            func _init():
+                var backend = Backend.new()
+                if not backend.has_method("_update_render_time"):
+                    print("FRAME_TIME_TEST: missing normalized frame clock")
+                    quit(1)
+                    return
+                var deltas = []
+                for time in [0.0, 0.1, 0.95, 0.025, 0.025, 0.0]:
+                    backend._update_render_time(time)
+                    deltas.append(backend._engine_value("deltaTime")[0])
+                print("FRAME_TIME_TEST:", JSON.stringify(deltas))
+                quit(0)
+        ''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("FRAME_TIME_TEST:"))
+        actual = json.loads(line.removeprefix("FRAME_TIME_TEST:"))
+        expected = [0, 0.1, 0.85, 0.075, 0, 0.975]
+        self.assertEqual(len(actual), len(expected))
+        for value, target in zip(actual, expected):
+            self.assertAlmostEqual(value, target)
 
     def test_boolean_definition_defines_emit_glsl_bool_literals(self):
         script = textwrap.dedent(
@@ -596,6 +707,63 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertIn("BLEND_CASE_TEST: PASS", result.stdout, result.stdout + result.stderr)
         self.assertNotIn("unknown blend factor", result.stdout + result.stderr)
 
+    def test_blend_factor_pairs_preserve_zero_and_color_aliases(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+            func _init():
+                var backend = Backend.new()
+                var factors = {
+                    "ONE": RenderingDevice.BLEND_FACTOR_ONE,
+                    "ZERO": RenderingDevice.BLEND_FACTOR_ZERO,
+                    "SRC_COLOR": RenderingDevice.BLEND_FACTOR_SRC_COLOR,
+                    "DST_COLOR": RenderingDevice.BLEND_FACTOR_DST_COLOR,
+                    "ONE_MINUS_SRC_COLOR": RenderingDevice.BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+                    "ONE_MINUS_DST_COLOR": RenderingDevice.BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+                    "SRC_ALPHA": RenderingDevice.BLEND_FACTOR_SRC_ALPHA,
+                    "ONE_MINUS_SRC_ALPHA": RenderingDevice.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                    "DST_ALPHA": RenderingDevice.BLEND_FACTOR_DST_ALPHA,
+                    "ONE_MINUS_DST_ALPHA": RenderingDevice.BLEND_FACTOR_ONE_MINUS_DST_ALPHA}
+                for name in factors:
+                    for spelling in [name, name.to_lower().replace("_", "-")]:
+                        for slot in [0, 1]:
+                            var pair = ["ZERO", "ZERO"]
+                            pair[slot] = spelling
+                            var resolved = backend._resolve_blend({"blend": pair})
+                            var actual = [resolved.src, resolved.dst]
+                            if not resolved.enable or actual[slot] != factors[name] or actual[1 - slot] != RenderingDevice.BLEND_FACTOR_ZERO:
+                                print("BLEND_FACTORS_TEST: mismatch ", pair, " ", resolved)
+                                quit(1); return
+                print("BLEND_FACTORS_TEST: PASS")
+                quit(0)
+        ''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BLEND_FACTORS_TEST: PASS", result.stdout)
+        self.assertNotIn("unknown blend factor", result.stdout + result.stderr)
+
+    def test_triangle_screen_count_uses_mesh_or_one_triangle(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+            func _init():
+                var backend = Backend.new()
+                for dimensions in [{}, {"mesh": Vector2i(3, 2)}]:
+                    backend._tex_dims = dimensions
+                    for count in ["auto", "screen", "input"]:
+                        var pass_spec = {"drawMode": "triangles", "count": count,
+                            "inputs": {"meshPositions": "mesh"},
+                            "countUniform": "vertices", "uniforms": {"vertices": 0}}
+                        var actual = backend._resolve_count(pass_spec)
+                        var expected = 3 if dimensions.is_empty() else 6
+                        if actual != expected:
+                            print("TRIANGLE_COUNT_TEST: ", count, " expected=", expected, " actual=", actual)
+                            quit(1); return
+                print("TRIANGLE_COUNT_TEST: PASS")
+                quit(0)
+        ''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("TRIANGLE_COUNT_TEST: PASS", result.stdout)
+
     def test_synthesized_mat3_uniform_uses_three_std140_columns(self):
         script = """
             extends SceneTree
@@ -1086,6 +1254,138 @@ class RuntimeContractTests(unittest.TestCase):
         result = self._run_godot_script(script)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SHADER_DIAGNOSTICS_TEST: PASS", result.stdout, result.stdout + result.stderr)
+
+
+    def test_parser_locations_accept_tokens_without_source_coordinates(self):
+        script = r'''
+            extends SceneTree
+            const Lexer = preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser = preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            func _init():
+                for coordinates in [{}, {"line": 7}, {"col": 4}, {"line": 7, "col": 4}]:
+                    var tokens = []
+                    for token in Lexer.lex("search synth\nlet x = foo(2)"):
+                        var entry = {"type": token.type, "lexeme": token.lexeme}
+                        entry.merge(coordinates)
+                        tokens.append(entry)
+                    var parser = Parser.new()
+                    var ast = parser.parse_tokens(tokens)
+                    if parser._err:
+                        print("TOKEN_LOCATION_TEST: parse failed")
+                        quit(1)
+                        return
+                    var call = ast.vars[0].expr
+                    if call.get("loc") != coordinates or call.args[0].get("loc") != coordinates:
+                        print("TOKEN_LOCATION_TEST: ", call)
+                        quit(1)
+                        return
+                print("TOKEN_LOCATION_TEST: PASS")
+                quit(0)
+        '''
+        result = self._run_godot_script(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("SCRIPT ERROR", result.stderr)
+        self.assertIn("TOKEN_LOCATION_TEST: PASS", result.stdout)
+
+    def test_pipeline_input_aliases_extend_lifetimes_and_release_once(self):
+        script = r'''
+            extends SceneTree
+            const Resources = preload("res://addons/noisemaker/compiler/graph/resources.gd")
+            func _init():
+                var passes = [
+                    {"nodeId": "node_0", "outputs": {"color": "node_0_out"}},
+                    {"nodeId": "node_1", "inputs": {"a": "node_1_inputColor", "b": "node_1_inputTex"}, "outputs": {"color": "node_1_out"}},
+                    {"nodeId": "node_2", "inputs": {"a": "node_1_out"}, "outputs": {"color": "node_2_out", "extra": "node_2_extra"}},
+                    {"nodeId": "node_3", "inputs": null, "outputs": null}
+                ]
+                var lifetimes = Resources._analyze_liveness(passes)
+                var slots = Resources.allocate_resources(passes)
+                if lifetimes.get("node_0_out") != [0, 1] or lifetimes.has("node_1_inputColor") or lifetimes.has("node_1_inputTex"):
+                    print("ALIAS_TEST: invalid lifetimes ", lifetimes)
+                    quit(1)
+                    return
+                if slots.get("node_2_out") != slots.get("node_0_out") or slots.get("node_2_extra") == slots.get("node_2_out"):
+                    print("ALIAS_TEST: invalid reuse ", slots)
+                    quit(1)
+                    return
+                print("ALIAS_TEST: PASS")
+                quit(0)
+        '''
+        result = self._run_godot_script(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ALIAS_TEST: PASS", result.stdout)
+
+    def test_alias_resolution_preserves_written_and_external_textures(self):
+        script = r'''
+            extends SceneTree
+            const Resources = preload("res://addons/noisemaker/compiler/graph/resources.gd")
+            func _init():
+                var passes = [
+                    {"nodeId": "node_0", "outputs": {"color": "node_0_out"}},
+                    {"nodeId": "node_1", "inputs": {"image": "node_1_overlayTex"}, "outputs": {"color": "node_1_out", "local": "node_1_inputColor"}},
+                    {"nodeId": "node_1", "inputs": {"local": "node_1_inputColor", "external": "imageTex_step_0", "foreign": "node_9_inputTex"}, "outputs": {"color": "node_1_out"}},
+                    {"nodeId": "node_1", "inputs": {"color": "node_1_inputTex"}, "outputs": {"color": "node_1_out"}}
+                ]
+                var lifetimes = Resources._analyze_liveness(passes)
+                var expected = {"node_0_out": [0, 3], "node_1_out": [1, 3], "node_1_inputColor": [1, 2], "node_1_overlayTex": [1, 1], "imageTex_step_0": [2, 2], "node_9_inputTex": [2, 2]}
+                if lifetimes != expected:
+                    print("ALIAS_SCOPE_TEST: ", lifetimes)
+                    quit(1)
+                    return
+                print("ALIAS_SCOPE_TEST: PASS")
+                quit(0)
+        '''
+        result = self._run_godot_script(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ALIAS_SCOPE_TEST: PASS", result.stdout)
+
+    def test_pass_viewport_resolution_and_normalization(self):
+        script = '''
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+            const Registry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Lexer = preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser = preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Orchestrator = preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+            func _init():
+                var backend = Backend.new()
+                var out = {}
+                out["numeric"] = backend.resolve_pass_viewport(
+                        {"x": 1, "y": 2, "w": 3, "h": 4}, 64, 64, {})
+                out["omitted"] = backend.resolve_pass_viewport(
+                        {"width": 20, "height": 16}, 64, 64, {})
+                out["nulls"] = backend.resolve_pass_viewport(
+                        {"x": null, "y": null, "width": 20, "height": 16}, 64, 64, {})
+                out["params"] = backend.resolve_pass_viewport(
+                        {"width": {"param": "volumeSize", "default": 32},
+                         "height": {"param": "volumeSize", "power": 2, "default": 1024}},
+                        64, 64, {"volumeSize": 16})
+                out["origins"] = backend.resolve_pass_viewport(
+                        {"x": "50%", "y": -5}, 64, 64, {})
+                var reg = Registry.new()
+                reg.load_all()
+                reg._register_effect({"namespace": "synth", "func": "vpprobe", "globals": {},
+                        "passes": [{"program": "main", "inputs": {}, "outputs": {"color": "outputTex"},
+                                "viewport": {"width": {"param": "vp", "default": 8},
+                                             "height": {"param": "vp", "default": 8}}}]})
+                var graph = Orchestrator.new(reg).build_graph(
+                        "search synth\\nvpprobe().write(o0)\\nrender(o0)")
+                var p0 = graph["passes"][0]
+                out["orchestrator"] = {"kept": p0.has("viewport"),
+                        "w": p0.get("viewport", {}).get("width", {}).get("default", null)}
+                print("VP_TEST:", JSON.stringify(out))
+                quit(0)
+        '''
+        result = self._run_godot_script(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("VP_TEST:"))
+        out = json.loads(line.removeprefix("VP_TEST:"))
+        self.assertEqual(out["numeric"], {"x": 1, "y": 2, "w": 3, "h": 4})
+        self.assertEqual(out["omitted"], {"x": 0, "y": 0, "w": 20, "h": 16})
+        self.assertEqual(out["nulls"], {"x": 0, "y": 0, "w": 20, "h": 16})
+        self.assertEqual(out["params"], {"x": 0, "y": 0, "w": 16, "h": 256})
+        self.assertEqual(out["origins"], {"x": 32, "y": 0, "w": 64, "h": 64})
+        self.assertEqual(out["orchestrator"], {"kept": True, "w": 8})
 
 
 if __name__ == "__main__":
