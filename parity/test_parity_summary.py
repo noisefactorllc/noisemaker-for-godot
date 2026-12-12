@@ -504,8 +504,6 @@ exit 0
         self._executable("bin/npm", self.NPM_STUB)
 
     def _run_cache(self, git_mode, npm_fail="0"):
-        # The pin-clone block runs only when NM_REFERENCE_ROOT is unset, so the
-        # variable cannot reach the script from the caller's shell.
         env = {key: value for key, value in os.environ.items()
                if key != "NM_REFERENCE_ROOT"}
         env = {**env,
@@ -531,7 +529,14 @@ exit 0
         # node_modules, release the lock, and complete the case.
         (self.cache / ".git").mkdir(parents=True)
         (self.cache / ".git/HEAD").write_text("ref: refs/heads/main\n")
-        result = self._run_cache("reuse-ok")
+        saved = os.environ.pop("NM_REFERENCE_ROOT", None)
+        os.environ["NM_REFERENCE_ROOT"] = str(self.root / "reference")
+        try:
+            result = self._run_cache("reuse-ok")
+        finally:
+            os.environ.pop("NM_REFERENCE_ROOT", None)
+            if saved is not None:
+                os.environ["NM_REFERENCE_ROOT"] = saved
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("fast-forwarded the clean cache to the pin", result.stderr)
         self.assertIn("installing playwright@1.63.0 into the reference clone",
