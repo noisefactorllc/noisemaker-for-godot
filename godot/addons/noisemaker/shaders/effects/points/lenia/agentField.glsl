@@ -7,7 +7,6 @@ layout(set = 0, binding = 3) uniform sampler2D rgbaTex;    // Particle colors
 layout(set = 0, binding = 4) uniform sampler2D fieldTex;   // Pre-convolved U field (from convolve pass)
 layout(set = 0, binding = 5) uniform sampler2D diffuseTex;  // Optional diffuse map
 layout(set = 0, binding = 6) uniform sampler2D baseColorTex; // Base agent color kept while a diffuse map is active
-layout(set = 0, binding = 7) uniform sampler2D inputTex;   // Spawn-color source (points/lenia passthrough)
 
 // Growth parameters
 
@@ -27,20 +26,15 @@ vec4 selectedDiffuse(vec2 uv) {
     return texelFetch(diffuseTex, pixel, 0);
 }
 
-vec4 spawnColor(vec2 pos) {
-    ivec2 dims = textureSize(inputTex, 0);
-    vec4 sampled = texelFetch(inputTex, ivec2(pos * vec2(dims)), 0);
-    return sampled.a > 0.0 ? sampled : vec4(1.0);
-}
 
 // The agent's color without a diffuse map. baseColorTex keeps it (alpha > 0)
-// while a diffuse map is active and is cleared otherwise, so this is rgba
-// unless the agent still carries a diffuse color and has not respawned.
-vec4 baseColor(ivec2 coord, vec4 rgba, vec2 pos) {
+// while a diffuse map is active and is cleared otherwise. pointsEmit marks a
+// freshly spawned agent with xyz.w > 1.5 so respawns take the new birth color
+// without comparing rgba against inputTex.
+vec4 baseColor(ivec2 coord, vec4 rgba, float alive) {
+    if (alive > 1.5) return rgba;
     vec4 kept = texelFetch(baseColorTex, coord, 0);
-    if (kept.a == 0.0) return rgba;
-    vec4 spawnDelta = abs(round(rgba * 255.0) - round(clamp(spawnColor(pos), 0.0, 1.0) * 255.0));
-    return all(lessThanEqual(spawnDelta, vec4(1.0))) ? rgba : kept;
+    return kept.a == 0.0 ? rgba : kept;
 }
 
 vec4 keptBaseColor(vec4 base) {
@@ -62,14 +56,14 @@ float growthDerivative(float u, float mu, float sigma) {
 }
 
 void main() {
-    ivec2 stateSize = textureSize(xyzTex, 0);
+    ivec2 stateDims = textureSize(xyzTex, 0);
     ivec2 coord = ivec2(gl_FragCoord.xy);
 
     // Read current particle state
     vec4 xyz = texelFetch(xyzTex, coord, 0);
     vec4 vel = texelFetch(velTex, coord, 0);
     vec4 rgba = texelFetch(rgbaTex, coord, 0);
-    vec4 base = baseColor(coord, rgba, xyz.xy);
+    vec4 base = baseColor(coord, rgba, xyz.w);
 
     float alive = xyz.w;
 
@@ -134,7 +128,7 @@ void main() {
     float age = vel.z + 0.016;
 
     // Output
-    outXYZ = vec4(newPos, xyz.z, 1.0);  // Keep z, stay alive
+    outXYZ = vec4(newPos, xyz.z, alive);  // Keep z and alive/respawn flag
     outVel = vec4(velocity, age, vel.w);  // Store velocity, age, seed
     outRGBA = diffuseActive > 0.5 ? selectedDiffuse(fract(outXYZ.xy)) : base;
     outBaseColor = keptBaseColor(base);

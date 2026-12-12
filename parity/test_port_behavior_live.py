@@ -63,38 +63,35 @@ HEIGHT_GRID_SHADER = "godot/addons/noisemaker/shaders/effects/points/heightGrid/
 LANDSCAPE_SHADER = "godot/addons/noisemaker/shaders/effects/render/renderLandscape3d/landscape.glsl"
 HEIGHTMAP_SHADER = "godot/addons/noisemaker/shaders/effects/synth3d/heightmap3d/precompute.glsl"
 
-HEIGHT_GRID_DSL = (
-    "search synth, points, render\n\n"
-    "perlin(scale: 35, colorMode: rgb)\n"
-    "  .write(o1)\n\n"
-    "perlin(scale: 22, octaves: 4, colorMode: mono)\n"
-    "  .write(o2)\n\n"
-    "solid()\n"
-    "  .pointsEmit(stateSize: x64)\n"
-    "  .heightGrid(heightTex: read(o2), diffuseTex: read(o1), heightScale: 0)\n"
-    "  .pointsBillboardRender(viewMode: ortho, pointSize: 2, density: 100)\n"
-    "  .write(o0)\n\n"
+# Seen from directly above under the program camera, the ported grid is gridScale
+# wide and gridScale times the engine's aspectInv deep, so the drawn grid keeps
+# the frame's proportions on a square, a wide and a tall frame. The program,
+# frames, grid scales and tolerance follow the upstream heightGrid orientation
+# test at the pinned reference.
+HEIGHT_GRID_DSL_TEMPLATE = (
+    "search synth, points, render\n"
+    "camera(pos: [0, 0, 2], target: [0, 0, 0], up: [0, 1, 0], fov: 60, height: 2)\n"
+    "testPattern(pattern: uvMap).write(o1)\n"
+    "solid(color: #ffffff).pointsEmit(stateSize: {state_size})"
+    ".heightGrid(gridScale: {grid_scale}, heightScale: 0, diffuseTex: read(o1))"
+    ".pointsRender(viewMode: perspective, rotation: [90.000210, 0, 0], density: 100, "
+    "intensity: 0, inputIntensity: 0).write(o0)\n"
     "render(o0)\n"
 )
-
-# Same frame width, four heights: the ported grid depth is gridScale times the
-# engine's aspectInv, so the drawn depth span must track the frame height factor
-# at that width, while the width span stays fixed. The orthographic billboard
-# view fits each screen axis to the frame, so the drawn depth span follows the
-# height factor squared on screen; the test fits that law from two sizes and
-# requires the other two to match it.
-SIZES = [(320, 320), (320, 240), (320, 180), (320, 160)]
+GRID_FRAMES = [(128, 128, 80, "x128"), (256, 128, 80, "x64"), (128, 256, 50, "x128")]
 
 # A full-height heightmap terrain, seen from directly above: the ported
 # precompute keeps the terrain's proportions inside the volume, so the drawn
 # box must match the frame's shape on a square, a wide and a tall frame. The
-# camera distances follow the upstream test's proven values.
+# camera follows the upstream test at the pinned reference: posZ is the 1.x
+# content offset, and the pinned camera's Z translation is posZ / 40 + 3.
 HEIGHTMAP_DSL_TEMPLATE = (
     "search synth, synth3d, render\n\n"
     "solid(color: #ffffff).write(o1)\n"
     "testPattern(pattern: uvMap).write(o2)\n"
     "heightmap3d(heightTex: read(o1), tex: read(o2), volumeSize: x16, heightScale: 1)\n"
-    "  .renderLandscape3d(viewMode: perspective, rotateX: 1.5708, posZ: {pos_z}, "
+    "  .renderLandscape3d(viewMode: perspective, rotation: vec3(90.0002, 0, 0), "
+    "translation: vec3(0, 0, {translate_z:g}), zoom: 0.8, "
     "bgColor: #ffffff, ambient: 1, diffuseIntensity: 0, specularIntensity: 0).write(o0)\n\n"
     "render(o0)\n"
 )
@@ -112,18 +109,19 @@ def _bbox_log_pngs(output_log):
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
 class HeightGridAspectTests(unittest.TestCase):
-    def test_grid_depth_spans_follow_frame_aspect(self):
+    def test_grid_seen_from_above_keeps_frame_proportions(self):
         self.assertTrue((REPO / HEIGHT_GRID_SHADER).is_file())
         with tempfile.TemporaryDirectory(prefix="nm-grid-aspect-") as tmp:
             root = Path(tmp)
-            dsl = root / "heightgrid_aspect.dsl"
-            dsl.write_text(HEIGHT_GRID_DSL)
             entries = []
-            for width, height in SIZES:
+            for width, height, grid_scale, state_size in GRID_FRAMES:
+                dsl = root / f"heightgrid_{width}x{height}.dsl"
+                dsl.write_text(HEIGHT_GRID_DSL_TEMPLATE.format(
+                    grid_scale=grid_scale, state_size=state_size))
                 entries.append({
-                    "name": f"aspect_{width}x{height}",
+                    "name": f"grid_{width}x{height}",
                     "dsl": str(dsl),
-                    "out": str(root / f"aspect_{width}x{height}.png"),
+                    "out": str(root / f"grid_{width}x{height}.png"),
                     "size": 256,
                     "width": width,
                     "height": height,
@@ -154,24 +152,17 @@ class HeightGridAspectTests(unittest.TestCase):
             probe_log = probe.stdout + probe.stderr
             self.assertEqual(probe.returncode, 0, probe_log)
             boxes = _bbox_log_pngs(probe_log)
-            for entry in entries:
+            for (width, height, _, _), entry in zip(GRID_FRAMES, entries):
                 self.assertIn(entry["out"], boxes, probe_log)
-            spans = []
-            for (width, height), entry in zip(SIZES, entries):
                 x0, x1, y0, y1 = boxes[entry["out"]]
-                spans.append((height, x1 - x0, y1 - y0))
-            width_spans = {s[1] for s in spans}
-            self.assertEqual(len(width_spans), 1,
-                             f"grid width span must not depend on frame height: {spans}")
-            (h1, _, s1), (h2, _, s2) = spans[0], spans[1]
-            slope = (s1 - s2) / float(h1 * h1 - h2 * h2)
-            self.assertGreater(slope, 1e-6,
-                               f"grid depth span must grow with frame height: {spans}")
-            intercept = s2 - slope * h2 * h2
-            for height, _, span in spans[2:]:
-                predicted = slope * height * height + intercept
-                self.assertLessEqual(abs(predicted - span), 2.0,
-                                     f"depth spans must track the frame height factor: {spans}")
+                label = f"{width}x{height}: box x {x0} to {x1}, y {y0} to {y1}"
+                self.assertGreater(x0, 0, label)
+                self.assertGreater(y0, 0, label)
+                self.assertLess(x1, width - 1, label)
+                self.assertLess(y1, height - 1, label)
+                shape = width / height
+                box_shape = (x1 - x0 + 1) / (y1 - y0 + 1)
+                self.assertLessEqual(abs(box_shape - shape), shape * 0.1, label)
 
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
@@ -183,7 +174,7 @@ class HeightmapFrameShapeTests(unittest.TestCase):
             entries = []
             for width, height, pos_z in FRAME_SHAPES:
                 dsl = root / f"heightmap_{width}x{height}.dsl"
-                dsl.write_text(HEIGHTMAP_DSL_TEMPLATE.format(pos_z=pos_z))
+                dsl.write_text(HEIGHTMAP_DSL_TEMPLATE.format(translate_z=pos_z / 40 + 3))
                 entries.append({
                     "name": f"heightmap_{width}x{height}",
                     "dsl": str(dsl),

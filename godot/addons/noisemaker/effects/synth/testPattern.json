@@ -20,6 +20,9 @@
         "gridLines": 4,
         "colorGrid": 5,
         "dotGrid": 6
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "gridSize": {
@@ -27,7 +30,10 @@
       "default": 4,
       "uniform": "gridSize",
       "min": 1,
-      "max": 16
+      "max": 16,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -40,5 +46,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

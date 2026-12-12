@@ -11,12 +11,9 @@
 // precompute (a 5x5 mean-sprite texture for the textured case, or a single fixed coverage
 // constant for a procedural shapeMode), instead of always shading at full sharpness.
 //
-// Layout effect: vec4 data[6] (uniformLayouts.deposit): shapeMode=data[4].w,
-// depositOpacity=data[5].x (shared Params block with the vertex stage).
+// No-layout effect: params and engine globals are injected as #defines; int params via int().
+// The vertex stage receives the same Params block.
 // Samplers: spriteTex=4, spriteMeanTex=5.
-layout(set = 0, binding = 0, std140) uniform Params { vec4 data[6]; };
-#define shapeMode int(data[4].w)
-#define depositOpacity data[5].x
 layout(set = 0, binding = 4) uniform sampler2D spriteTex;
 layout(set = 0, binding = 5) uniform sampler2D spriteMeanTex;
 
@@ -28,7 +25,7 @@ layout(location = 0) out vec4 fragColor;
 vec4 shadeSprite(vec2 uv) {
 	float opacity = depositOpacity / 100.0;
 
-	if (shapeMode == 0) {
+	if (int(shapeMode) == 0) {
 		// Texture mode: sample sprite texture
 		vec4 spriteColor = texture(spriteTex, uv);
 		return vec4(spriteColor.rgb * vColor.rgb, spriteColor.a * vColor.a) * opacity;
@@ -38,19 +35,19 @@ vec4 shadeSprite(vec2 uv) {
 		float sdf;
 		float alpha;
 
-		if (shapeMode == 1) {
+		if (int(shapeMode) == 1) {
 			// Circle
 			sdf = length(p) - 0.45;
-		} else if (shapeMode == 2) {
+		} else if (int(shapeMode) == 2) {
 			// Ring
 			sdf = abs(length(p) - 0.35) - 0.08;
-		} else if (shapeMode == 3) {
+		} else if (int(shapeMode) == 3) {
 			// Square
 			sdf = max(abs(p.x), abs(p.y)) - 0.4;
-		} else if (shapeMode == 4) {
+		} else if (int(shapeMode) == 4) {
 			// Diamond
 			sdf = abs(p.x) + abs(p.y) - 0.45;
-		} else if (shapeMode == 5) {
+		} else if (int(shapeMode) == 5) {
 			// Equilateral triangle (Inigo Quilez SDF)
 			float r = 0.25;
 			float k = 1.732050808; // sqrt(3)
@@ -58,7 +55,7 @@ vec4 shadeSprite(vec2 uv) {
 			if (t.x + k * t.y > 0.0) t = vec2(t.x - k * t.y, -k * t.x - t.y) / 2.0;
 			t.x -= clamp(t.x, -2.0 * r, 0.0);
 			sdf = -length(t) * sign(t.y);
-		} else if (shapeMode == 6) {
+		} else if (int(shapeMode) == 6) {
 			// 5-point star (Inigo Quilez SDF — straight edges)
 			float r = 0.35;
 			float rf = 0.4;
@@ -106,7 +103,7 @@ vec4 shadeParticle() {
 	if (vBlurRadius <= 0.0) return shadeSprite(vSpriteUV);
 	float expansion = max(1.0 + 2.0 * vBlurRadius, 2.2516403);
 	vec4 blurred = vec4(0.0);
-	if (shapeMode == 0) {
+	if (int(shapeMode) == 0) {
 		for (int y = 0; y < 5; y++) {
 			for (int x = 0; x < 5; x++) {
 				vec4 source = texelFetch(spriteMeanTex, ivec2(x, y), 0);
@@ -116,7 +113,7 @@ vec4 shadeParticle() {
 		blurred *= vColor * (depositOpacity / 100.0);
 	} else {
 		vec4 meanColor = texelFetch(spriteMeanTex, ivec2(0), 0) * vColor * (depositOpacity / 100.0);
-		vec2 center = shapeMode == 5 ? vec2(0.5, 0.54) : vec2(0.5);
+		vec2 center = int(shapeMode) == 5 ? vec2(0.5, 0.54) : vec2(0.5);
 		blurred = meanColor * blurWeight(vSpriteUV, center, expansion);
 	}
 	if (vBlurRadius >= 0.5) return blurred;

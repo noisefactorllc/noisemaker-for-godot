@@ -9,7 +9,6 @@ layout(set = 0, binding = 2) uniform sampler2D velTex;    // [vx, vy, age, seed]
 layout(set = 0, binding = 3) uniform sampler2D rgbaTex;   // [r, g, b, a]
 layout(set = 0, binding = 4) uniform sampler2D diffuseTex; // Optional diffuse map
 layout(set = 0, binding = 5) uniform sampler2D baseColorTex; // Base agent color kept while a diffuse map is active
-layout(set = 0, binding = 6) uniform sampler2D inputTex;   // Chained input, for agent spawn colors
 
 // Output state (MRT)
 layout(location = 0) out vec4 outXYZ;
@@ -24,21 +23,15 @@ vec4 selectedDiffuse(vec2 uv) {
     return texelFetch(diffuseTex, pixel, 0);
 }
 
-// Color render/pointsEmit gives an agent spawned at pos.
-vec4 spawnColor(vec2 pos) {
-    ivec2 dims = textureSize(inputTex, 0);
-    vec4 sampled = texelFetch(inputTex, ivec2(pos * vec2(dims)), 0);
-    return sampled.a > 0.0 ? sampled : vec4(1.0);
-}
 
 // The agent's color without a diffuse map. baseColorTex keeps it (alpha > 0)
-// while a diffuse map is active and is cleared otherwise, so this is rgba
-// unless the agent still carries a diffuse color and has not respawned.
-vec4 baseColor(ivec2 coord, vec4 rgba, vec2 pos) {
+// while a diffuse map is active and is cleared otherwise. pointsEmit marks a
+// freshly spawned agent with xyz.w > 1.5 so respawns take the new birth color
+// without comparing rgba against inputTex.
+vec4 baseColor(ivec2 coord, vec4 rgba, float alive) {
+    if (alive > 1.5) return rgba;
     vec4 kept = texelFetch(baseColorTex, coord, 0);
-    if (kept.a == 0.0) return rgba;
-    vec4 spawnDelta = abs(round(rgba * 255.0) - round(clamp(spawnColor(pos), 0.0, 1.0) * 255.0));
-    return all(lessThanEqual(spawnDelta, vec4(1.0))) ? rgba : kept;
+    return kept.a == 0.0 ? rgba : kept;
 }
 
 vec4 keptBaseColor(vec4 base) {
@@ -109,13 +102,13 @@ ivec2 getGridCell(vec2 pos, vec2 res) {
 
 void main() {
     ivec2 coord = ivec2(gl_FragCoord.xy);
-    ivec2 stateSize = textureSize(xyzTex, 0);
+    ivec2 stateDims = textureSize(xyzTex, 0);
 
     // Read input state from pipeline
     vec4 xyz = texelFetch(xyzTex, coord, 0);
     vec4 vel = texelFetch(velTex, coord, 0);
     vec4 rgba = texelFetch(rgbaTex, coord, 0);
-    vec4 base = baseColor(coord, rgba, xyz.xy);
+    vec4 base = baseColor(coord, rgba, xyz.w);
 
     // Extract components
     // xyz stores normalized coords [0,1], convert to pixel coords for algorithm
@@ -129,7 +122,7 @@ void main() {
     float age = vel.z;
     float seed = vel.w;
 
-    uint boidId = uint(coord.x + coord.y * stateSize.x);
+    uint boidId = uint(coord.x + coord.y * stateDims.x);
 
     // Convert normalized to pixel coords for the algorithm
     vec2 pos = vec2(px, py) * resolution;
@@ -167,7 +160,7 @@ void main() {
     float perceptionSq = perceptionRadius * perceptionRadius;
     float separationSq = separationRadius * separationRadius;
 
-    int totalBoids = stateSize.x * stateSize.y;
+    int totalBoids = stateDims.x * stateDims.y;
 
     // Sample neighbors - iterate through nearby agents
     for (int dy = -1; dy <= 1; dy++) {
@@ -186,8 +179,8 @@ void main() {
                 uint sampleSeed = cellSeed * 31u + uint(s) + uint(time * 10.0);
                 int sampleIdx = int(hash_uint(sampleSeed) % uint(totalBoids));
 
-                int sx = sampleIdx % stateSize.x;
-                int sy = sampleIdx / stateSize.x;
+                int sx = sampleIdx % stateDims.x;
+                int sy = sampleIdx / stateDims.x;
 
                 // Skip self
                 if (sx == coord.x && sy == coord.y) continue;
@@ -321,7 +314,7 @@ void main() {
     float newPx = pos.x / resolution.x;
     float newPy = pos.y / resolution.y;
 
-    outXYZ = vec4(newPx, newPy, xyz.z, 1.0);
+    outXYZ = vec4(newPx, newPy, xyz.z, alive);
     outVel = vec4(velocity, age, seed);
     outRGBA = diffuseActive > 0.5 ? selectedDiffuse(outXYZ.xy) : base;
     outBaseColor = keptBaseColor(base);

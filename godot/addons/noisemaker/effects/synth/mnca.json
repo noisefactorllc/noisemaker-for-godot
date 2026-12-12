@@ -8,9 +8,14 @@
   ],
   "description": "Multi-neighborhood cellular automata",
   "globals": {
-    "tex": {
+    "seedTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "zoom": {
       "type": "int",
@@ -23,6 +28,9 @@
         "x16": 16,
         "x32": 32,
         "x64": 64
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "seed": {
@@ -30,7 +38,10 @@
       "default": 1,
       "uniform": "seed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": false
+      }
     },
     "smoothing": {
       "type": "int",
@@ -44,6 +55,9 @@
         "catmullRom4x4": 4,
         "bSpline3x3": 5,
         "bSpline4x4": 6
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "speed": {
@@ -51,110 +65,172 @@
       "default": 10,
       "uniform": "speed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "resetState": {
       "type": "boolean",
       "default": false,
-      "uniform": "resetState"
+      "uniform": "resetState",
+      "ui": {
+        "control": "button"
+      }
     },
     "weight": {
       "type": "float",
       "default": 0,
       "uniform": "weight",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "input",
+        "control": "slider"
+      }
     },
     "n1v1": {
       "type": "float",
       "default": 21,
       "uniform": "n1v1",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1r1": {
       "type": "float",
       "default": 1,
       "uniform": "n1r1",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1v2": {
       "type": "float",
       "default": 35,
       "uniform": "n1v2",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1r2": {
       "type": "float",
       "default": 15,
       "uniform": "n1r2",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1v3": {
       "type": "float",
       "default": 75,
       "uniform": "n1v3",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1r3": {
       "type": "float",
       "default": 10,
       "uniform": "n1r3",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1v4": {
       "type": "float",
       "default": 12,
       "uniform": "n1v4",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n1r4": {
       "type": "float",
       "default": 3,
       "uniform": "n1r4",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n2v1": {
       "type": "float",
       "default": 10,
       "uniform": "n2v1",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n2r1": {
       "type": "float",
       "default": 18,
       "uniform": "n2r1",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n2v2": {
       "type": "float",
       "default": 43,
       "uniform": "n2v2",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "n2r2": {
       "type": "float",
       "default": 12,
       "uniform": "n2r2",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "rules",
+        "control": "slider"
+      }
     },
     "source": {
       "type": "int",
       "default": 0,
       "uniform": "source",
       "min": 0,
-      "max": 7
+      "max": 7,
+      "ui": {
+        "category": "misc",
+        "control": false
+      }
     }
   },
   "passes": [
@@ -163,7 +239,7 @@
       "program": "mncaFb",
       "inputs": {
         "bufTex": "global_mnca_state",
-        "seedTex": "tex"
+        "seedTex": "seedTex"
       },
       "outputs": {
         "fragColor": "global_mnca_state"
@@ -176,7 +252,7 @@
         "fbTex": "global_mnca_state",
         "prevFrameTex": "global_mnca_state",
         "bufTex": "global_mnca_state",
-        "seedTex": "tex"
+        "seedTex": "seedTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -285,5 +361,10 @@
       "slot": 6,
       "components": "zw"
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "seedTex"
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame cellular automata state (global_mnca_state)"
 }

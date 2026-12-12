@@ -31,7 +31,7 @@
       "zero": 0
     },
     "rotation": {
-      "type": "float",
+      "type": "int",
       "default": 0,
       "uniform": "rotation",
       "min": -180,
@@ -42,7 +42,10 @@
       "default": 0,
       "uniform": "seed",
       "min": 0,
-      "max": 1000
+      "max": 1000,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -55,5 +58,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

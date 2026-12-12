@@ -13,19 +13,28 @@
       "default": 5,
       "uniform": "levels",
       "min": 2,
-      "max": 32
+      "max": 32,
+      "ui": {
+        "control": "slider"
+      }
     },
     "gamma": {
       "type": "float",
       "default": 1,
       "uniform": "gamma",
       "min": 0.1,
-      "max": 3
+      "max": 3,
+      "ui": {
+        "control": "slider"
+      }
     },
     "antialias": {
       "type": "boolean",
       "default": true,
-      "uniform": "antialias"
+      "uniform": "antialias",
+      "ui": {
+        "control": "checkbox"
+      }
     }
   },
   "passes": [
@@ -40,5 +49,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

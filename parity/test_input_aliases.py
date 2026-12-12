@@ -39,7 +39,7 @@ class InputAliasesTests(unittest.TestCase):
                 if Migration.ALIAS_EOL_DATE != "2028-06-01" or Validator.ALIAS_EOL_DATE != "2028-06-01":
                     print("FAIL ALIAS_EOL_DATE")
                     quit(1); return
-                if Migration.MIGRATION_REVISION != 5 or Migration.MIGRATION_ENTRIES.size() != 55:
+                if Migration.MIGRATION_REVISION != 9 or Migration.MIGRATION_ENTRIES.size() != 84:
                     print("FAIL MIGRATION_ENTRIES count=", Migration.MIGRATION_ENTRIES.size())
                     quit(1); return
                 if Migration.draw_key_effect_name("mixer.coalesce") != "classicNoisedeck.coalesce":

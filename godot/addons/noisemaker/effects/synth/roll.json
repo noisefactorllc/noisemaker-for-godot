@@ -15,21 +15,30 @@
         1,
         0
       ],
-      "uniform": "lineColor"
+      "uniform": "lineColor",
+      "ui": {
+        "control": "color"
+      }
     },
     "gain": {
       "type": "float",
       "default": 1,
       "uniform": "gain",
       "min": 0.1,
-      "max": 5
+      "max": 5,
+      "ui": {
+        "control": "slider"
+      }
     },
     "speed": {
       "type": "float",
       "default": 1,
       "uniform": "speed",
       "min": 0.5,
-      "max": 5
+      "max": 5,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -61,5 +70,7 @@
       "height": "100%",
       "format": "rgba16f"
     }
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame scrolling feedback buffer (_rollFb)"
 }

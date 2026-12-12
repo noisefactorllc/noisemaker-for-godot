@@ -52,6 +52,7 @@ var options: Dictionary = {}
 var strict_subchain_arguments: bool = false
 var programSearchOrder            # null until a search directive is parsed
 var programShaders                # null until a shaders directive is parsed
+var programMigration              # null until a migration directive is parsed: {value, loc}
 var programNamespace: Dictionary  # {imports:[], default:null}
 var last_diagnostic = null
 var last_error: String = ""
@@ -79,6 +80,7 @@ func parse_tokens(toks: Array, opts: Dictionary = {}) -> Dictionary:
 	_last_error = ""
 	programSearchOrder = null
 	programShaders = null
+	programMigration = null
 	programNamespace = {"imports": [], "default": null}
 	if not _normalize_tokens():
 		return {}
@@ -514,6 +516,7 @@ func _parse_program() -> Dictionary:
 	var vars: Array = []
 	var render = null
 	var trailing_comments: Array = []
+	var camera_statements: Array = []
 
 	while _peek().type != "EOF" and not _err:
 		if _peek().type == "SEMICOLON":
@@ -523,6 +526,11 @@ func _parse_program() -> Dictionary:
 			if leading_comments.size() > 0:
 				trailing_comments.append_array(leading_comments)
 			break
+		if _is_migration_directive_start():
+			_parse_migration_directive(plans.size() > 0 or vars.size() > 0 or camera_statements.size() > 0 or render != null)
+			if _err:
+				break
+			continue
 		if _is_shaders_directive_start():
 			var sh_t = _peek()
 			if programShaders != null:
@@ -573,6 +581,15 @@ func _parse_program() -> Dictionary:
 				# dumps strip the key (the reference stores it non-enumerable).
 				stmt["planIndex"] = plans.size()
 				vars.push_back(stmt)
+			elif _is_program_camera_statement(stmt):
+				# A camera(...) call with no write() declares the program camera and draws
+				# nothing (reference parser.js appendStatement). It is kept beside the
+				# plans, so a plan position counts only statements that draw. The parity
+				# dumps strip planIndex and varsBefore (the reference stores them
+				# non-enumerable).
+				stmt["planIndex"] = plans.size()
+				stmt["varsBefore"] = vars.size()
+				camera_statements.push_back(stmt)
 			else:
 				plans.push_back(stmt)
 		while _peek().type == "SEMICOLON":
@@ -589,10 +606,14 @@ func _parse_program() -> Dictionary:
 			_record_diagnostic("P004", msg, eof)
 
 	var program := {"type": "Program", "plans": plans, "render": render}
+	if programMigration != null:
+		program["migration"] = programMigration
 	if programShaders != null:
 		program["shaders"] = programShaders
 	if vars.size():
 		program["vars"] = vars
+	if camera_statements.size():
+		program["cameraStatements"] = camera_statements
 	if trailing_comments.size():
 		program["trailingComments"] = trailing_comments
 
@@ -603,6 +624,54 @@ func _parse_program() -> Dictionary:
 		"searchOrder": search_order,
 	}.duplicate(true)
 	return program
+
+# A program statement that is a single camera(...) call with no write(): the program camera
+# (reference parser.js isProgramCameraStatement). A camera(...) chain with a write() stays an
+# ordinary chain.
+static func _is_program_camera_statement(stmt: Dictionary) -> bool:
+	var chain = stmt.get("chain")
+	return chain is Array and chain.size() == 1 and chain[0] is Dictionary \
+		and chain[0].get("type") == "Call" and chain[0].get("name") == "camera" \
+		and stmt.get("write") == null and stmt.get("write3d") == null
+
+# `migration` begins the migration directive only where a statement could not begin
+# (reference parser.js isMigrationDirectiveStart).
+func _is_migration_directive_start() -> bool:
+	var tok = _peek()
+	if _get_token_prop(tok, "type", "") != "IDENT" or str(_get_token_prop(tok, "lexeme", "")) != "migration":
+		return false
+	var next_type := _type_at(current + 1)
+	return next_type != "LPAREN" and next_type != "DOT"
+
+# migration <revision>: the forward migration revision the program is at, 1 to 4294967295
+# (reference parser.js parseMigrationDirective, P013).
+func _parse_migration_directive(has_body_statements: bool) -> void:
+	var kw = _advance()  # consume 'migration'
+	if programMigration != null:
+		_record_diagnostic("P013", "Only one migration directive is allowed per program %s" % [_format_coords(kw)], kw)
+		return
+	if has_body_statements:
+		_record_diagnostic("P013", "'migration' directive must appear before other statements %s" % [_format_coords(kw)], kw)
+		return
+	if programSearchOrder == null:
+		_record_diagnostic("P013", "'migration' directive must follow the search directive %s" % [_format_coords(kw)], kw)
+		return
+	var value_token = _peek()
+	var lexeme := str(_get_token_prop(value_token, "lexeme", ""))
+	var digits := lexeme.length() > 0
+	for ch in lexeme:
+		if ch < "0" or ch > "9":
+			digits = false
+	# Leading zeros do not change the value (the reference reads it with Number()).
+	var significant := lexeme.lstrip("0")
+	if str(_get_token_prop(value_token, "type", "")) != "NUMBER" or not digits \
+			or significant.length() > 10 or int(lexeme) < 1 or int(lexeme) > 4294967295:
+		_record_diagnostic("P013", "The migration revision must be a whole number from 1 to 4294967295 %s" % [_format_coords(value_token)], value_token)
+		return
+	_advance()
+	programMigration = {"value": int(significant), "loc": {"line": _get_token_prop(kw, "line"), "col": _get_token_prop(kw, "col")}}
+	while _peek().type == "SEMICOLON":
+		_advance()
 
 func _is_shaders_directive_start() -> bool:
 	var tok = _peek()

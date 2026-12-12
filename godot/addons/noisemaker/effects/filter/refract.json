@@ -1,6 +1,6 @@
 {
   "name": "Refract",
-  "namespace": "classicNoisedeck",
+  "namespace": "filter",
   "func": "refract",
   "starter": false,
   "tags": [
@@ -31,6 +31,29 @@
         "screen": 16,
         "softLight": 17,
         "subtract": 18
+      },
+      "displayOrder": [
+        "add",
+        "colorBurn",
+        "colorDodge",
+        "darken",
+        "difference",
+        "exclusion",
+        "glow",
+        "hardLight",
+        "lighten",
+        "mix",
+        "multiply",
+        "negation",
+        "overlay",
+        "phoenix",
+        "reflect",
+        "screen",
+        "softLight",
+        "subtract"
+      ],
+      "ui": {
+        "control": "dropdown"
       }
     },
     "mix": {
@@ -38,7 +61,10 @@
       "default": 50,
       "uniform": "mixAmt",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "mode": {
       "type": "int",
@@ -47,6 +73,9 @@
       "choices": {
         "refract": 0,
         "reflect": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "amount": {
@@ -54,14 +83,20 @@
       "default": 50,
       "uniform": "amount",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "direction": {
       "type": "float",
       "default": 0,
       "uniform": "direction",
       "min": 0,
-      "max": 360
+      "max": 360,
+      "ui": {
+        "control": "slider"
+      }
     },
     "wrap": {
       "type": "int",
@@ -71,6 +106,9 @@
         "clamp": 2,
         "mirror": 0,
         "repeat": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     }
   },
@@ -89,5 +127,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input sampling by resolution-proportional UV offsets",
+  "loopLevel": "exact"
 }

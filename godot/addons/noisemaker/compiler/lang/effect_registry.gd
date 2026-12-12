@@ -675,8 +675,87 @@ static func validate_definition_fields(def: Dictionary) -> String:
 					return "globals.%s.unset is only valid on surface/volume/geometry" % str(gk)
 				if not (spec["unset"] is String) or not UNSET_BEHAVIORS.has(spec["unset"]):
 					return "globals.%s.unset must be chain, black, own, or named" % str(gk)
-			if spec.has("displayOrder") and (typeof(spec["displayOrder"]) == TYPE_BOOL or not _is_finite_num(spec["displayOrder"])):
-				return "globals.%s.displayOrder must be a finite number" % str(gk)
+			if spec.has("displayOrder"):
+				var order_err := _display_order_error(spec)
+				if not order_err.is_empty():
+					return "globals.%s.%s" % [str(gk), order_err]
+	return ""
+
+# The std enum table, for an enum-typed global's displayOrder.
+static var _std_enum_table = null
+
+# Mirror of effect-validator.js resolveStdEnum: the keys of a std enum table, or null for a leaf or
+# an unknown path.
+static func _std_enum_table_keys(path: String):
+	if path.is_empty():
+		return null
+	if _std_enum_table == null:
+		_std_enum_table = Enums.new().std()
+	var node = _std_enum_table
+	for part in path.split("."):
+		if node is Dictionary and node.has(part) and node[part] != null:
+			node = node[part]
+		else:
+			return null
+	if node is Dictionary and node.has("value") and node["value"] != null:
+		return null
+	if node is Dictionary:
+		return node.keys()
+	return null
+
+# Mirror of effect-validator.js validateDisplayOrder: an ordered, complete list of the global's
+# selectable choices, optionally in sections that each open with a "Label:" header. Returns the
+# first error, or "".
+static func _display_order_error(spec: Dictionary) -> String:
+	var order = spec["displayOrder"]
+	if not (order is Array) or order.is_empty():
+		return "displayOrder must be a non-empty array of strings"
+	for entry in order:
+		if not (entry is String) or entry.is_empty():
+			return "displayOrder entries must be non-empty strings"
+	var selectable = null
+	if spec.get("choices") is Dictionary:
+		selectable = []
+		for choice in spec["choices"]:
+			if spec["choices"][choice] != null:
+				selectable.append(choice)
+	elif spec.get("enum") is String and not spec["enum"].is_empty():
+		selectable = _std_enum_table_keys(spec["enum"])
+	else:
+		return "displayOrder requires choices or enum"
+	if selectable == null:
+		return ""
+	var selectable_set := {}
+	for choice in selectable:
+		selectable_set[choice] = true
+	var seen_choices := {}
+	var seen_headers := {}
+	var open_header = null
+	var items_under_header := 0
+	for entry in order:
+		if entry.ends_with(":"):
+			if entry.substr(0, entry.length() - 1).strip_edges().is_empty():
+				return "displayOrder header '%s' must have a non-empty label" % entry
+			if seen_headers.has(entry):
+				return "displayOrder contains duplicate header '%s'" % entry
+			if open_header != null and items_under_header == 0:
+				return "displayOrder section '%s' has no choices" % open_header
+			seen_headers[entry] = true
+			open_header = entry
+			items_under_header = 0
+			continue
+		if not selectable_set.has(entry):
+			return "displayOrder references unknown choice '%s'" % entry
+		if seen_choices.has(entry):
+			return "displayOrder contains duplicate choice '%s'" % entry
+		seen_choices[entry] = true
+		if open_header != null:
+			items_under_header += 1
+	if open_header != null and items_under_header == 0:
+		return "displayOrder section '%s' has no choices" % open_header
+	for choice in selectable:
+		if not seen_choices.has(choice):
+			return "displayOrder is missing choice '%s'" % choice
 	return ""
 
 # An effect is a starter iff no pass consumes an upstream-surface input (export-graph rule).

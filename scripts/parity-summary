@@ -10,7 +10,8 @@
 #
 # Case selection:
 #   - With case-id arguments, only those cases are expected and counted.
-#   - Without arguments, every program in parity/ledger.json is expected.
+#   - Without arguments, every program in parity/ledger.json is expected, except
+#     the refusal cases in parity/refusal-cases.json.
 #
 # Buckets (each case lands in exactly one):
 #   exact   — candidate PNG byte-identical to the golden, comparator exit 0.
@@ -230,7 +231,7 @@ if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   # HEAD AND a clean tree — a dirty or tampered cache is re-cloned, never
   # trusted. The swap is locked so concurrent invocations cannot move the
   # cache out from under each other.
-  PIN=0c96a71abdf2808309865741390d8dec71b87ba4
+  PIN=74aae7c5dd3a641a74131651a82104897d57e2dc
   CACHE="${PARITY_REFERENCE_CACHE:-${TMPDIR:-/tmp}/noisemaker-reference}"
   export NM_REFERENCE_ROOT="$CACHE"
   usable=0
@@ -420,7 +421,7 @@ if [ "$#" -gt 0 ]; then
   CASES=("$@")
 else
   CASES=()
-  while IFS= read -r line; do CASES+=("$line"); done < <("$PY" - "$ROOT/parity/ledger.json" <<'PYEOF'
+  while IFS= read -r line; do CASES+=("$line"); done < <("$PY" - "$ROOT/parity/ledger.json" "$ROOT/parity/refusal-cases.json" <<'PYEOF'
 import json, sys
 # LF line ends on every host: a Windows Python would print CRLF into the case names.
 sys.stdout.reconfigure(newline="\n")
@@ -432,10 +433,19 @@ except Exception as e:
 if not isinstance(ledger, list) or not ledger:
     sys.stderr.write(f"parity-summary: manifest {sys.argv[1]} is empty or not a list\n")
     raise SystemExit(3)
+# A program the reference refuses at the pin is a refusal case, not a rendered
+# case (parity/refusal-cases.json, parity/test_refusal_cases.py).
+refusals = {}
+if len(sys.argv) > 2:
+    try:
+        refusals = json.load(open(sys.argv[2]))
+    except Exception as e:
+        sys.stderr.write(f"parity-summary: unreadable refusal list {sys.argv[2]}: {e}\n")
+        raise SystemExit(3)
 n = 0
 for e in ledger:
     name = e.get("program") if isinstance(e, dict) else None
-    if name:
+    if name and name not in refusals:
         print(name); n += 1
 if n == 0:
     sys.stderr.write(f"parity-summary: manifest {sys.argv[1]} has no program entries\n")

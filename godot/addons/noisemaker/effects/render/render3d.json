@@ -17,6 +17,9 @@
         "v32": 32,
         "v64": 64,
         "v128": 128
+      },
+      "ui": {
+        "control": false
       }
     },
     "filtering": {
@@ -26,6 +29,9 @@
       "choices": {
         "isosurface": 0,
         "voxel": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "threshold": {
@@ -54,7 +60,10 @@
         0.02,
         0.02
       ],
-      "uniform": "bgColor"
+      "uniform": "bgColor",
+      "ui": {
+        "control": "color"
+      }
     },
     "bgAlpha": {
       "type": "float",
@@ -86,5 +95,6 @@
     }
   },
   "outputTex3d": "inputTex3d",
-  "outputGeo": "screenGeoBuffer"
+  "outputGeo": "screenGeoBuffer",
+  "tiling": "exact"
 }

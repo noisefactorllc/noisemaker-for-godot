@@ -14,21 +14,30 @@
       "default": 15,
       "uniform": "amount",
       "min": 1,
-      "max": 90
+      "max": 90,
+      "ui": {
+        "control": "slider"
+      }
     },
     "centerX": {
       "type": "float",
       "default": 0.5,
       "uniform": "centerX",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "control": "slider"
+      }
     },
     "centerY": {
       "type": "float",
       "default": 0.5,
       "uniform": "centerY",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -43,5 +52,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "blurs along circular arcs whose pixel length scales with distance from image center",
+  "loopLevel": "exact"
 }

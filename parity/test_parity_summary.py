@@ -31,7 +31,7 @@ def _repo_file(rel):
 class ParitySummaryManifestTests(unittest.TestCase):
     """The ledger-extraction heredoc must fail loudly on a broken manifest."""
 
-    def _run_extract(self, manifest_obj, text=None):
+    def _run_extract(self, manifest_obj, text=None, refusals=None):
         src = SCRIPT.read_text()
         i = src.index("mapfile") if "mapfile" in src else src.index('while IFS= read -r line')
         seg = src[i:].split("<<'PYEOF'\n", 1)[1]
@@ -42,9 +42,15 @@ class ParitySummaryManifestTests(unittest.TestCase):
             else:
                 json.dump(manifest_obj, f)
             path = f.name
-        r = subprocess.run([sys.executable, "-c", heredoc, path],
+        args = [path]
+        if refusals is not None:
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                json.dump(refusals, f)
+                args.append(f.name)
+        r = subprocess.run([sys.executable, "-c", heredoc, *args],
                            capture_output=True, text=True)
-        os.unlink(path)
+        for a in args:
+            os.unlink(a)
         return r
 
     @staticmethod
@@ -58,6 +64,12 @@ class ParitySummaryManifestTests(unittest.TestCase):
         ledger = [{"program": "a"}, {"program": "b"}, {"program": None},
                   {"effect": "no-program-key"}]
         r = self._run_extract(ledger)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.split(), ["a", "b"])
+
+    def test_refusal_cases_are_not_rendered_cases(self):
+        ledger = [{"program": "a"}, {"program": "solid"}, {"program": "b"}]
+        r = self._run_extract(ledger, refusals={"solid": {"stage": "validate", "codes": ["S009"]}})
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout.split(), ["a", "b"])
 

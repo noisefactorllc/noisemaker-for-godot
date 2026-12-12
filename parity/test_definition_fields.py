@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Headless Godot tests for 2.x effect definition fields, inheritsSeed, and Portable v2 version validation."""
 
+import json
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -10,6 +12,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 GODOT = Path(os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/Godot"))
+
+
+def palette_keys():
+    source = (REPO / "godot" / "addons" / "noisemaker" / "compiler" / "lang" / "enums.gd").read_text()
+    block = source.split("const PALETTE_KEYS := [", 1)[1].split("]", 1)[0]
+    return re.findall(r'"([^"]+)"', block)
 
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
@@ -43,7 +51,9 @@ class DefinitionFieldsTests(unittest.TestCase):
                     "samplingRadius": {"param": "radius", "scale": 1.0},
                     "includes": ["shared/hash.glsl"],
                     "globals": {
-                        "radius": {"type": "float", "default": 2.0, "uniform": "radius", "displayOrder": 1},
+                        "radius": {"type": "float", "default": 2.0, "uniform": "radius"},
+                        "shape": {"type": "int", "default": 0, "uniform": "shape", "choices": {"Round:": None, "circle": 0, "oval": 1, "Sharp:": None, "square": 2}, "displayOrder": ["Sharp:", "square", "Round:", "oval", "circle"]},
+                        "palette": {"type": "palette", "default": 0, "uniform": "palette", "enum": "palette", "displayOrder": PALETTE_ORDER},
                         "noiseSeed": {"type": "int", "default": 1, "uniform": "noiseSeed", "inheritsSeed": true},
                         "maskTex": {"type": "surface", "default": "none", "unset": "black"},
                     },
@@ -53,6 +63,11 @@ class DefinitionFieldsTests(unittest.TestCase):
                 }
                 for k in overrides:
                     d[k] = overrides[k]
+                return d
+
+            func _display_order(order) -> Dictionary:
+                var d := _make_v2("badOrder")
+                d["globals"]["shape"]["displayOrder"] = order
                 return d
 
             func _init() -> void:
@@ -132,6 +147,18 @@ class DefinitionFieldsTests(unittest.TestCase):
                     _make_v2("badTileGlobal", {"tiling": "exact", "samplingRadius": 0, "textures": {"global_st": {"width": "screen", "height": "screen"}}}),
                     _make_v2("badTileFeedback", {"tiling": "exact", "samplingRadius": 0, "passes": {"main": {"program": "main", "inputs": {"p": "feedback"}, "outputs": {"fragColor": "outputTex"}}}}),
                     _make_v2("badTileDrawMode", {"tiling": "exact", "samplingRadius": 0, "passes": {"main": {"program": "main", "drawMode": "points", "inputs": {}, "outputs": {"fragColor": "outputTex"}}}}),
+                    _display_order(1),
+                    _display_order([]),
+                    _display_order(["square", 2]),
+                    _display_order(["square", "oval", "circle", "hexagon"]),
+                    _display_order(["square", "square", "oval", "circle"]),
+                    _display_order(["square", "oval"]),
+                    _display_order([" :", "square", "oval", "circle"]),
+                    _display_order(["A:", "square", "A:", "oval", "circle"]),
+                    _display_order(["A:", "B:", "square", "oval", "circle"]),
+                    _display_order(["square", "oval", "circle", "Tail:"]),
+                    _make_v2("badOrderNoChoices", {"globals": {"r": {"type": "float", "default": 1.0, "displayOrder": ["a"]}}}),
+                    _make_v2("badOrderEnum", {"globals": {"p": {"type": "palette", "default": 0, "enum": "palette", "displayOrder": ["none"]}}}),
                     _make_v2("badTileHistory", {"tiling": "exact", "samplingRadius": 0, "textures": {"buf": {"width": "screen", "height": "screen"}}, "passes": {"step": {"program": "main", "inputs": {"p": "buf"}, "outputs": {"fragColor": "buf"}}, "out": {"program": "main", "inputs": {"s": "buf"}, "outputs": {"fragColor": "outputTex"}}}}),
                 ]
                 for b in bad:
@@ -144,6 +171,9 @@ class DefinitionFieldsTests(unittest.TestCase):
                 print("DEFINITION_FIELDS: PASS")
                 quit(0)
         """
+        # A palette displayOrder names every std palette, in any order (here reversed).
+        palette_order = list(reversed(palette_keys()))
+        script = script.replace("None", "null").replace("PALETTE_ORDER", json.dumps(palette_order))
         res = self._run_godot_script(script)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("DEFINITION_FIELDS: PASS", res.stdout)

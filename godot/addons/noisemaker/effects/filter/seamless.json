@@ -15,15 +15,21 @@
       "uniform": "blend",
       "min": 0,
       "max": 0.5,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "repeat": {
-      "type": "float",
+      "type": "int",
       "default": 2,
       "uniform": "repeat",
       "min": 1,
       "max": 10,
-      "zero": 1
+      "zero": 1,
+      "ui": {
+        "control": "slider"
+      }
     },
     "curve": {
       "type": "int",
@@ -33,6 +39,9 @@
         "linear": 0,
         "smooth": 1,
         "sharp": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     }
   },
@@ -48,5 +57,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "blends half-image-offset wrapped samples across the full frame",
+  "loopLevel": "exact"
 }

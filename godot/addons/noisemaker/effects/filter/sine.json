@@ -14,7 +14,10 @@
       "uniform": "amount",
       "min": 0,
       "max": 20,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "colorMode": {
       "type": "int",
@@ -23,6 +26,9 @@
       "choices": {
         "mono": 0,
         "rgb": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     }
   },
@@ -42,5 +48,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

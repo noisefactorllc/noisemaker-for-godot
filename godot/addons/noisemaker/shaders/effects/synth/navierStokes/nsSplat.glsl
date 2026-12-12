@@ -14,6 +14,7 @@
 // Inputs (pass.inputs order): bufTex = binding 1 (read state), inputTex = binding 2 (source).
 // gl_FragCoord top-left, +0.5 — NO Y-flip.
 #include "include/nm_core.glsl"
+#include "shared/hash.glsl"
 
 layout(set = 0, binding = 0, std140) uniform Params { vec4 data[2]; };
 layout(set = 0, binding = 1) uniform sampler2D bufTex;
@@ -22,15 +23,6 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 frag;
 
 #define NUM_INIT_VORTICES 9
-
-float hash11(float x) {
-	return fract(sin(x * 12.9898) * 43758.5453);
-}
-
-vec2 hash22(vec2 p) {
-	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-	return fract(sin(p) * 43758.5453);
-}
 
 float lum(vec3 c) {
 	return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -55,12 +47,12 @@ void main() {
 	if (resetState || bufferEmpty) {
 		vec2 vel = vec2(0.0);
 		float dye = 0.0;
-		float seedF = seed;
+		uint seedU = nm_seed_u32(int(seed));
 		for (int i = 0; i < NUM_INIT_VORTICES; i++) {
-			float idf = float(i);
-			vec2 c = hash22(vec2(idf * 7.31 + 1.0, seedF * 13.7 + idf));
-			float vsign = hash11(idf * 4.17 + seedF * 5.9) > 0.5 ? 1.0 : -1.0;
-			float radius = 0.10 + 0.06 * hash11(idf * 2.11 + seedF);
+			uint baseIdx = uint(i) * 4u;
+			vec2 c = vec2(nm_rand_f32(seedU, baseIdx), nm_rand_f32(seedU, baseIdx + 1u));
+			float vsign = nm_rand_f32(seedU, baseIdx + 2u) > 0.5 ? 1.0 : -1.0;
+			float radius = 0.10 + 0.06 * nm_rand_f32(seedU, baseIdx + 3u);
 
 			vec2 d = uv - c;
 			float r2 = dot(d, d);

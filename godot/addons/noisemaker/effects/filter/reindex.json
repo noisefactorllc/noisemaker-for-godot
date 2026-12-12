@@ -13,7 +13,10 @@
       "default": 0.5,
       "uniform": "uDisplacement",
       "min": 0,
-      "max": 2
+      "max": 2,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -61,5 +64,8 @@
       "height": 1,
       "format": "rgba16f"
     }
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "computes whole-frame luminance statistics in shared global state (global_stats)",
+  "loopLevel": "exact"
 }

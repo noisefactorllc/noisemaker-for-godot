@@ -19,6 +19,7 @@ const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_re
 const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
 const Expander := preload("res://addons/noisemaker/compiler/graph/expander.gd")
 const Resources := preload("res://addons/noisemaker/compiler/graph/resources.gd")
+const ProgramCamera := preload("res://addons/noisemaker/compiler/graph/program_camera.gd")
 
 var reg
 var _legacy_registry_cache: Dictionary = {}
@@ -96,6 +97,11 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 			errors.push_back(d)
 	if not errors.is_empty():
 		return _compile_rejection("validate", errors)
+	# The program's one camera (compiler.js stage 1c): its camera statement or the default.
+	# Literal fields are checked here; bound fields are evaluated each frame by the renderer.
+	var camera := ProgramCamera.compile(validated, active_reg.enums.std())
+	if camera.has("error"):
+		return _compile_rejection("camera", [{"code": "", "severity": "error", "message": camera["error"]}])
 	var expanded = Expander.new(active_reg).expand(validated, options)
 	# compileGraph rejects when the expander reports errors (compiler.js
 	# ERR_EXPANSION_FAILED): e.g. control-flow plans the runtime cannot execute.
@@ -114,6 +120,7 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 		"allocations": allocations,
 		"textures": textures,
 		"renderSurface": expanded["renderSurface"],
+		"camera": camera,
 	}
 	if validated.has("shaders"):
 		graph["shaders"] = validated["shaders"]
@@ -249,6 +256,7 @@ func _normalize_graph(graph: Dictionary, active_reg = null) -> Dictionary:
 		"allocations": graph.get("allocations", {}),
 		"textures": graph.get("textures", {}),
 		"programs": _normalize_programs(programs),
+		"camera": graph.get("camera"),
 	}
 	if graph.has("shaders"):
 		normalized["shaders"] = graph["shaders"]
@@ -268,20 +276,36 @@ func _derive_prog_name(p: Dictionary) -> String:
 		s = p.get("effectFunc") if p.get("effectFunc") else "main"
 	return s
 
+static var _INT_TEXT := RegEx.create_from_string("^-?\\d+$")
+
 func _defines_for_pass(p: Dictionary, programs: Dictionary) -> Dictionary:
 	var out := {}
 	var prog = programs.get(p.get("program"))
 	var d = prog.get("defines") if prog is Dictionary else null
 	if d is Dictionary:
 		out.merge(d)
-	# Pass-level compile-time defines (pointsRender/pointsBillboardRender's per-viewMode
-	# deposit variants, reference 0ed489ec: `defines: {VIEW_MODE: viewMode, ...}` from the
-	# definition's own `.flatMap()`). The `programs` lookup above stays inert for this port
-	# (no effect JSON carries a `shaders` key — see expander.gd), so this is the live path;
-	# nm_backend.gd's execute_pass() reads this same `defines` field straight off the pass.
-	var pd = p.get("defines")
-	if pd is Dictionary:
-		out.merge(pd, true)
+	# Recover pass-level defines (pointsRender/pointsBillboardRender's per-viewMode deposit
+	# variants) from the `__KEY_val` run of pass.program, as tools/export-graph.mjs
+	# definesForPass does: the reference expander never sets pass.defines, and the
+	# `programs` lookup above stays inert for this port (no effect JSON carries a `shaders`
+	# key). nm_backend.gd's execute_pass() reads the resulting `defines` off the pass.
+	var raw = p.get("program")
+	var s: String = raw if raw is String else ""
+	if p.get("nodeId"):
+		var node_prefix := "%s_" % p["nodeId"]
+		if s.begins_with(node_prefix):
+			s = s.substr(node_prefix.length())
+	var suffix_idx := s.find("__")
+	if suffix_idx >= 0:
+		for seg in s.substr(suffix_idx).split("__"):
+			if seg.is_empty():
+				continue
+			var idx: int = seg.rfind("_")
+			if idx < 0:
+				continue
+			var key: String = seg.substr(0, idx)
+			var val: String = seg.substr(idx + 1)
+			out[key] = int(val) if _INT_TEXT.search(val) != null else val
 	return out
 
 func _normalize_pass(p: Dictionary, programs: Dictionary, define_map: Dictionary) -> Dictionary:
@@ -323,6 +347,8 @@ func _normalize_pass(p: Dictionary, programs: Dictionary, define_map: Dictionary
 		out["stepIndex"] = p["stepIndex"]
 	if p.has("inheritsVolumeSize"):
 		out["inheritsVolumeSize"] = p["inheritsVolumeSize"]
+	if p.has("inheritsStateSize"):
+		out["inheritsStateSize"] = p["inheritsStateSize"]
 	out["scopedParams"] = p.get("scopedParams")
 	return out
 

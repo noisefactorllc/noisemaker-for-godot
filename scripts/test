@@ -57,6 +57,7 @@ GODOT_HEADLESS=(
 	parity.test_particle_surfaces
 	parity.test_runtime_contract
 	parity.test_shaders_pragma
+	parity.test_refusal_cases
 	parity.test_state_scope
 )
 GODOT_WINDOWED=(

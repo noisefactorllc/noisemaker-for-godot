@@ -14,12 +14,18 @@
       "uniform": "displacement",
       "min": 0,
       "max": 0.25,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "antialias": {
       "type": "boolean",
       "default": true,
-      "uniform": "antialias"
+      "uniform": "antialias",
+      "ui": {
+        "control": "checkbox"
+      }
     }
   },
   "passes": [
@@ -37,5 +43,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input coordinates by resolution-proportional Perlin UV offsets"
 }

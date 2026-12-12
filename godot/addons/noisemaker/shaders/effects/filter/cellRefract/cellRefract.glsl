@@ -1,7 +1,7 @@
 #version 450
-// classicNoisedeck/cellRefract — cell-noise distance-field refraction with optional
+// filter/cellRefract — cell-noise distance-field refraction with optional
 // convolution kernels. Ported PIXEL-IDENTICALLY from the canonical WGSL source:
-//   shaders/effects/classicNoisedeck/cellRefract/wgsl/cellRefract.wgsl
+//   shaders/effects/filter/cellRefract/wgsl/cellRefract.wgsl
 // (cross-checked against the reference GLSL; the reference GLSL's `aspectRatio` uses
 // fullResolution — a tiling remap the WGSL lacks — NOT reproduced. WGSL uses
 // u.resolution, so we use the engine `resolution`.)
@@ -29,6 +29,8 @@ layout(set = 0, binding = 1) uniform sampler2D inputTex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 frag;
 
+#include "shared/hash.glsl"
+
 const float CR_PI = 3.14159265359;
 const float CR_TAU = 6.28318530718;
 
@@ -36,21 +38,8 @@ float aspectRatioFn() {
 	return resolution.x / resolution.y;
 }
 
-// PCG PRNG
-uvec3 pcg(uvec3 v_in) {
-	uvec3 v = v_in * 1664525u + 1013904223u;
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	v ^= v >> uvec3(16u);
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	return v;
-}
-
-vec3 prng(vec3 p) {
-	return vec3(pcg(uvec3(p))) / float(0xffffffffu);
+vec3 prng(uvec3 p) {
+	return vec3(nm_pcg3d(p)) / float(0xffffffffu);
 }
 
 float mapRange(float value, float inMin, float inMax, float outMin, float outMax) {
@@ -198,18 +187,19 @@ float smin(float a, float b, float k) {
 
 float cells(vec2 st_in, float freq, float cellSize) {
 	vec2 st = st_in * freq;
-	// GLSL uses prng(vec3(float(seed))), i.e. the seed splatted to (seed,seed,seed).
-	st += prng(vec3(float(int(seed)))).xy;
-	vec2 i = floor(st);
+	uint seedBits = nm_seed_u32(int(seed));
+	st += prng(uvec3(seedBits)).xy;
+	ivec2 i = nm_lattice_ivec2(st);
 	vec2 f = fract(st);
 	float d = 1.0;
 	for (int y = -2; y <= 2; y++) {
 		for (int x = -2; x <= 2; x++) {
 			vec2 n = vec2(float(x), float(y));
-			vec2 wrap_coord = i + n;
-			vec2 point = prng(vec3(wrap_coord, float(int(seed)))).xy;
-			vec3 r1 = prng(vec3(float(int(seed)), wrap_coord)) * 0.5 - 0.25;
-			vec3 r2 = prng(vec3(wrap_coord, float(int(seed)))) * 2.0 - 1.0;
+			ivec2 cell = i + ivec2(x, y);
+			uvec2 cellBits = uvec2(uint(cell.x), uint(cell.y));
+			vec2 point = prng(uvec3(cellBits, seedBits)).xy;
+			vec3 r1 = prng(uvec3(seedBits, cellBits)) * 0.5 - 0.25;
+			vec3 r2 = prng(uvec3(cellBits, seedBits)) * 2.0 - 1.0;
 			float spd = floor(speed);
 			point += vec2(sin(time * CR_TAU * spd + r2.x) * r1.x, cos(time * CR_TAU * spd + r2.y) * r1.y);
 			vec2 diff = n + point - f;

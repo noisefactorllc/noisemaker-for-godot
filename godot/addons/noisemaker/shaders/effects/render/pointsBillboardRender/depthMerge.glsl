@@ -5,10 +5,9 @@
 // across the two sorted runs it falls between, so the whole texture is merged in one pass
 // per doubling of runLength. Only runs when blendMode==1 (alpha) and viewMode!=0.
 //
-// Layout effect: vec4 data[1] (uniformLayouts.depthMerge): runLength=data[0].x.
+// No-layout effect: params and engine globals are injected as #defines; int params via int().
+// runLength is a pass-level uniform.
 // Sampler: orderTex=1.
-layout(set = 0, binding = 0, std140) uniform Params { vec4 data[1]; };
-#define runLength int(data[0].x)
 layout(set = 0, binding = 1) uniform sampler2D orderTex;
 
 layout(location = 0) out vec4 fragColor;
@@ -25,13 +24,13 @@ void main() {
 	ivec2 coord = ivec2(gl_FragCoord.xy);
 	int index = coord.y * dims.x + coord.x;
 	int count = dims.x * dims.y;
-	if (runLength >= count) {
+	if (int(runLength) >= count) {
 		fragColor = texelFetch(orderTex, coord, 0);
 		return;
 	}
-	int start = (index / (2 * runLength)) * (2 * runLength);
-	int lengthA = min(runLength, count - start);
-	int lengthB = min(runLength, count - start - lengthA);
+	int start = (index / (2 * int(runLength))) * (2 * int(runLength));
+	int lengthA = min(int(runLength), count - start);
+	int lengthB = min(int(runLength), count - start - lengthA);
 	int diagonal = index - start;
 	int low = max(0, diagonal - lengthB);
 	int high = min(diagonal, lengthA);

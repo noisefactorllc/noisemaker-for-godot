@@ -17,9 +17,14 @@ const DENSITY_THRESHOLD := 0.45
 # Extraction order equals definition order in both files, so every helper is
 # defined before its first use inside the emitted fragment source.
 const CHAIN := [
+	# The rounding helpers the trace calls, in definition order.
+	"pin", "pin3", "pin4", "productError", "divRound",
 	"sampleAtlasTexel", "interpolateAtlas", "atlasCoords", "sampleAtlasCoords",
 	"sampleAtlas", "isSolid", "traceIsosurface", "isosurfaceNormal",
 ]
+# The pin helpers clamp against a bound read from `resolution`, a uniform, so the
+# compiler keeps each rounded product. Any positive width keeps that bound finite.
+const RESOLUTION := Vector2(1024.0, 1024.0)
 
 const PREFIX := "NM_ISO_RAY_PROBE"
 
@@ -120,8 +125,9 @@ func _init() -> void:
 	frag += "struct IsoHit { float distance; vec3 position; AtlasCoords coords; };\n"
 	frag += "const int volumeSize = %d;\n" % VOLUME_SIZE
 	frag += "const float threshold = %f;\n" % DENSITY_THRESHOLD
+	# Declared before the chains: their pin helpers read `resolution`.
+	frag += "layout(set = 0, binding = 2) uniform Cases { vec4 starts[%d]; vec4 rays[%d]; vec2 resolution; };\n" % [CASE_COUNT, CASE_COUNT]
 	frag += live_chain + "\n" + ref_chain + "\n"
-	frag += "layout(set = 0, binding = 2) uniform Cases { vec4 starts[%d]; vec4 rays[%d]; };\n" % [CASE_COUNT, CASE_COUNT]
 	frag += "layout(location = 0) out vec4 liveHit;\n"
 	frag += "layout(location = 1) out vec4 liveSpot;\n"
 	frag += "layout(location = 2) out vec4 refHit;\n"
@@ -188,7 +194,10 @@ void main() {
 	trash.append(geo_tex)
 
 	var case_bytes := PackedByteArray()
-	case_bytes.resize(CASE_COUNT * 16 * 2)
+	# Two vec4 arrays, then `resolution` in one more 16-byte row (std140).
+	case_bytes.resize(CASE_COUNT * 16 * 2 + 16)
+	case_bytes.encode_float(CASE_COUNT * 16 * 2, RESOLUTION.x)
+	case_bytes.encode_float(CASE_COUNT * 16 * 2 + 4, RESOLUTION.y)
 	var dirs := [
 		Vector3(-1.0, -1.0, -1.0),
 		Vector3(-0.5, -1.0, -0.25),

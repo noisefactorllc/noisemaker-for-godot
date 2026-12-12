@@ -138,6 +138,50 @@ class HarnessContractTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
+    def test_legacy_reference_tree_takes_only_the_paths_its_revision_has(self):
+        # A 1.x revision predates shaders/shared; its tree must still extract,
+        # and a revision without the effects store must fail by name.
+        with tempfile.TemporaryDirectory(prefix="nm-godot-legacy-") as tmp:
+            reference = Path(tmp) / "reference"
+            (reference / "shaders" / "src").mkdir(parents=True)
+            (reference / "shaders" / "effects").mkdir(parents=True)
+            (reference / "shaders" / "src" / "index.js").write_text("export {}\n")
+            (reference / "shaders" / "effects" / "manifest.json").write_text("{}\n")
+            (reference / "package.json").write_text('{"type":"module"}\n')
+            git = ["git", "-C", str(reference), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q", "-b", "main", str(reference)], check=True)
+            subprocess.run(git + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "legacy"], check=True)
+            legacy = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            (reference / "shaders" / "effects" / "manifest.json").unlink()
+            (reference / "shaders" / "shared").mkdir()
+            (reference / "shaders" / "shared" / "hash.glsl").write_text("// shared\n")
+            subprocess.run(git + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "no effects"], check=True)
+            broken = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            module = (REPO / "parity" / "legacy-route.mjs").as_uri()
+            script = f"""
+import assert from 'node:assert/strict'
+import {{ existsSync, readFileSync }} from 'node:fs'
+import {{ join }} from 'node:path'
+import {{ legacyReferenceRoot }} from {json.dumps(module)}
+delete process.env.NM_LEGACY_REFERENCE_ROOT
+const reference = {json.dumps(str(reference))}
+const root = legacyReferenceRoot(reference, {json.dumps(legacy)})
+assert.equal(readFileSync(join(root, '.complete'), 'utf8').trim(), {json.dumps(legacy)})
+assert.ok(existsSync(join(root, 'shaders', 'effects', 'manifest.json')))
+assert.ok(existsSync(join(root, 'shaders', 'src', 'index.js')))
+assert.ok(!existsSync(join(root, 'shaders', 'shared')))
+assert.throws(() => legacyReferenceRoot(reference, {json.dumps(broken)}), /shaders\\/effects/)
+assert.ok(!existsSync(join(reference + '.legacy-' + {json.dumps(broken)}, '.complete')))
+"""
+            result = subprocess.run(
+                ["node", "--input-type=module", "-e", script],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_reference_reset_waits_for_overlay_and_preserves_its_texture(self):
         module = (REPO / "parity" / "reference_reset.mjs").as_uri()
         script = f"""
@@ -229,7 +273,9 @@ assert.deepEqual(cleared, [], 'failed partial overlay must not be accepted')
         self.assertIn("p.graph.id !== base && p.isCompiling === false", source)
         self.assertIn("}, baselineId, { timeout: STATUS_TIMEOUT })", source)
         self.assertIn("page.evaluate(resetReferenceState, overlayTextureIds)", source)
-        self.assertIn(".includes(pass.func)", source)
+        # The reference draws fibers, scratches and strayHair in their shaders; the
+        # text canvas is the one external overlay the state reset keeps.
+        self.assertIn("pass.func === 'text' && pass.inputs?.textTex", source)
         self.assertLess(
             source.index("if (window.__noisemakerSetPausedTime)"),
             source.index("page.evaluate(resetReferenceState, overlayTextureIds)"),

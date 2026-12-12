@@ -26,6 +26,8 @@ const SinkManager := preload("res://addons/noisemaker/runtime/sink.gd")
 const FrameExportQueue := preload("res://addons/noisemaker/runtime/frame_export.gd")
 const RenderingDeviceFrameExport := preload("res://addons/noisemaker/runtime/rendering_device_frame_export.gd")
 const ShaderDiagnostics := preload("res://addons/noisemaker/runtime/shader_diagnostics.gd")
+const SimulationClock := preload("res://addons/noisemaker/runtime/simulation_clock.gd")
+const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
 
 const FULLSCREEN_VS := """#version 450
 layout(location = 0) in vec2 vpos;
@@ -68,11 +70,34 @@ void main() {
 # by them instead of dividing so both of the reference's backends evaluate the
 # same correctly-rounded multiply.
 const NMHash := preload("res://addons/noisemaker/runtime/nm_hash.gd")
+const ViewContext := preload("res://addons/noisemaker/runtime/view_context.gd")
+const ProgramCamera := preload("res://addons/noisemaker/compiler/graph/program_camera.gd")
 const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
 const ENGINE_GLOBALS := {
 	"resolution": true, "time": true, "aspectRatio": true, "tileOffset": true,
 	"fullResolution": true, "renderScale": true, "deltaTime": true, "frame": true,
 	"aspectInv": true, "invFullResolution": true,
+	"viewMatrix": true, "projectionMatrix": true, "inverseViewProjection": true,
+	"viewPosition": true, "viewNear": true, "viewFar": true, "viewTanHalfFov": true,
+	"viewOrthoHeight": true,
+}
+
+# GLSL keywords. A global whose uniform name is one (pointsEmit's `layout`)
+# gets no synthesized macro: its pass reads the value under another name.
+const GLSL_KEYWORDS := {
+	"attribute": true, "const": true, "uniform": true, "varying": true, "buffer": true,
+	"shared": true, "coherent": true, "volatile": true, "restrict": true,
+	"readonly": true, "writeonly": true, "layout": true, "centroid": true, "flat": true,
+	"smooth": true, "noperspective": true, "patch": true, "sample": true, "break": true,
+	"continue": true, "do": true, "for": true, "while": true, "switch": true,
+	"case": true, "default": true, "if": true, "else": true, "subroutine": true,
+	"in": true, "out": true, "inout": true, "float": true, "double": true, "int": true,
+	"void": true, "bool": true, "true": true, "false": true, "invariant": true,
+	"precise": true, "discard": true, "return": true, "mat2": true, "mat3": true,
+	"mat4": true, "vec2": true, "vec3": true, "vec4": true, "ivec2": true, "ivec3": true,
+	"ivec4": true, "bvec2": true, "bvec3": true, "bvec4": true, "uint": true,
+	"uvec2": true, "uvec3": true, "uvec4": true, "lowp": true, "mediump": true,
+	"highp": true, "precision": true, "struct": true,
 }
 
 # Fixed engine header for synthesized (no-layout) effect layouts.
@@ -152,9 +177,24 @@ var _render_scale := 1.0
 # ZERO disables tiling (fullResolution == screen, tileOffset == 0).
 var _tile_full_resolution := Vector2i.ZERO
 var _tile_offset := Vector2.ZERO
+# The view globals for the last (screen, tile offset, full resolution, camera).
+var _view_globals := {}
+var _view_globals_key := []
+# The graph's program camera ({source, fields, bound}) and the camera the view
+# is latched from: its literal fields, and each bound field at the value it
+# selected at the last frame whose camera was valid (reference CanvasRenderer
+# _commitProgramCamera and _preflightCamera).
+var _program_camera := {}
+var _camera_state := {}
+var _camera_state_time := NAN
 # Normalized frame delta and frame index, threaded into _engine_value.
 var _delta_time := 0.0
 var _frame_index := 0
+# The fixed-step simulation clock (reference Pipeline.clock). render() starts
+# every call from freshly allocated surfaces, so it resets the clock as well.
+var _simulation_clock = SimulationClock.new()
+var _mesh_attribute_re: RegEx = null
+var _legacy_pragma_re: RegEx = null
 var sink_manager := SinkManager.new({"onError": _report_sink_error})
 var _export_queues := []   # FrameExportQueues this backend created (closed on teardown)
 var _closed := false
@@ -801,7 +841,41 @@ func _resolved_pass_uniforms(p: Dictionary) -> Dictionary:
 		resolved[k] = resolve_uniform_value(pass_u[k], _time, uniform_specs.get(k))
 	return resolved
 
+func _set_program_camera(camera) -> void:
+	var next: Dictionary = camera if camera is Dictionary else {}
+	if next == _program_camera:
+		return
+	_program_camera = next.duplicate(true)
+	_camera_state = ProgramCamera.literal_fields(_program_camera)
+	_camera_state_time = NAN
+
+# The program camera at the current render time. Each bound field selects within its
+# CAMERA_FIELDS range, as an effect parameter's binding does; the candidate is used only when
+# it is a valid camera, and otherwise the camera stays as it was.
+func _current_camera() -> Dictionary:
+	var bound: Array = _program_camera.get("bound", []) if _program_camera.get("bound") is Array else []
+	if bound.is_empty() or _camera_state_time == _time:
+		return _camera_state
+	var candidate := _camera_state.duplicate(true)
+	var fields: Dictionary = _program_camera.get("fields", {})
+	for name in bound:
+		var spec: Array = ProgramCamera.CAMERA_FIELDS[name]
+		var value_range := {"min": spec[2], "max": spec[3]}
+		var value = fields.get(name)
+		if value is Array:
+			var out: Array = []
+			for component in value:
+				out.push_back(_evaluate_automation(component, _time, value_range) if _is_automation_value(component) else component)
+			candidate[name] = out
+		else:
+			candidate[name] = _evaluate_automation(value, _time, value_range)
+	_camera_state_time = _time
+	if ProgramCamera.is_valid_state(candidate):
+		_camera_state = candidate
+	return _camera_state
+
 func allocate_textures(graph: Dictionary) -> void:
+	_set_program_camera(graph.get("camera"))
 	# Snapshot the previous graph's owned texture ids BEFORE any map is
 	# cleared: after this graph's allocation, everything it leaves behind is
 	# reclaimed (reference swapGraph's pre-swap snapshot, upstream 4478591d).
@@ -1586,24 +1660,75 @@ func apply_legacy_edition(graph: Dictionary) -> void:
 		_effect_defs.clear()
 		_synth_cache.clear()
 
+# Marker lines (GLSL comments) around each expanded shared include, so
+# _inject_after_version can keep the injected parameter macros out of it.
+const SHARED_INCLUDE_BEGIN := "//@nm-shared-include-begin"
+const SHARED_INCLUDE_END := "//@nm-shared-include-end"
+
 func _resolve_includes(src: String) -> String:
-	var expanded := NMHash.expand_glsl_includes(src, _effective_shaders_dir(), true)
+	var marked := PackedStringArray()
+	for line in src.split("\n"):
+		var code := line.strip_edges()
+		if code.begins_with("#include") and code.contains("\"shared/"):
+			marked.append(SHARED_INCLUDE_BEGIN)
+			marked.append(line)
+			marked.append(SHARED_INCLUDE_END)
+		else:
+			marked.append(line)
+	var expanded := NMHash.expand_glsl_includes("\n".join(marked), _effective_shaders_dir(), true)
 	if not expanded["ok"]:
 		push_error("shader include error: " + str(expanded["error"]))
 		return ""
 	return str(expanded["source"])
 
 # Insert text right after the #version line (defines/UBO decl must precede use).
+# A shared include (shared/*.glsl) is reference source with its own identifiers:
+# hash.glsl names a parameter `seed`, which a no-layout effect's injected
+# `#define seed data[n].c` would rewrite. Each injected macro that a shared
+# include's body uses is undefined before that body and defined again after it.
 func _inject_after_version(src: String, inject: String) -> String:
 	if inject == "":
 		return src
+	var macros := {}
+	for define_line in inject.split("\n"):
+		if define_line.begins_with("#define "):
+			var parts := define_line.substr(8).strip_edges().split(" ", false)
+			if parts.size() > 0:
+				macros[parts[0]] = define_line
 	var out := ""
 	var injected := false
+	var region := PackedStringArray()
+	var in_region := false
 	for line in src.split("\n"):
+		if in_region:
+			if line == SHARED_INCLUDE_END:
+				out += _guard_shared_include("\n".join(region), macros)
+				in_region = false
+			else:
+				region.append(line)
+			continue
+		if line == SHARED_INCLUDE_BEGIN:
+			in_region = true
+			region = PackedStringArray()
+			continue
 		out += line + "\n"
 		if not injected and line.strip_edges().begins_with("#version"):
 			out += inject
 			injected = true
+	return out
+
+func _guard_shared_include(body: String, macros: Dictionary) -> String:
+	var used := []
+	for name in macros:
+		var word := RegEx.new()
+		if word.compile("\\b%s\\b" % str(name)) == OK and word.search(body) != null:
+			used.append(name)
+	var out := ""
+	for name in used:
+		out += "#undef %s\n" % str(name)
+	out += body + "\n"
+	for name in used:
+		out += str(macros[name]) + "\n"
 	return out
 
 func _defines_key(defines: Dictionary) -> String:
@@ -1916,7 +2041,7 @@ func _synth_layout(ns: String, fn: String, globals: Dictionary) -> Dictionary:
 			cursor = 0
 	for gk in globals:
 		var g = globals[gk]
-		if not g.has("uniform"):
+		if not g.has("uniform") or GLSL_KEYWORDS.has(str(g["uniform"])):
 			continue
 		if str(g.get("type", "")) == "mat3":
 			if cursor > 0:
@@ -1942,6 +2067,55 @@ func _synth_layout(ns: String, fn: String, globals: Dictionary) -> Dictionary:
 	# in the synthesized layout without introducing definition drift.
 	if ns == "filter" and fn == "lensWarp":
 		layout["speed"] = {"slot": slot, "components": letters[cursor]}
+		cursor += 1
+		if cursor >= 4:
+			slot += 1
+			cursor = 0
+	# Pass-level uniforms that are no global's uniform (pointsEmit's layoutMode,
+	# pointsBillboardRender's runLength): the expander resolves their values into
+	# the pass's uniforms, so the layout only declares them. A pass uniform that
+	# names a global takes that global's width; a literal is one float.
+	var def := _load_effect_def(ns, fn)
+	for pass_def in def.get("passes", []):
+		var pass_uniforms = pass_def.get("uniforms") if pass_def is Dictionary else null
+		if not (pass_uniforms is Dictionary):
+			continue
+		for u_name in pass_uniforms:
+			if layout.has(str(u_name)) or ENGINE_GLOBALS.has(str(u_name)):
+				continue
+			var pw := 1
+			var ref = pass_uniforms[u_name]
+			if ref is String:
+				for gk in globals:
+					var g = globals[gk]
+					if g is Dictionary and (str(gk) == ref or str(g.get("uniform", "")) == ref):
+						pw = _type_width(str(g.get("type", "float")))
+						break
+			if cursor + pw > 4:
+				slot += 1
+				cursor = 0
+			var pcomps := ""
+			for i in range(pw):
+				pcomps += letters[cursor + i]
+			layout[str(u_name)] = {"slot": slot, "components": pcomps}
+			cursor += pw
+			if cursor >= 4:
+				slot += 1
+				cursor = 0
+	# The view globals (view_context.gd) follow the params, so adding them
+	# leaves every param's slot where it was.
+	if cursor > 0:
+		slot += 1
+		cursor = 0
+	for view_name in ["viewMatrix", "projectionMatrix", "inverseViewProjection"]:
+		layout[view_name] = {"slot": slot, "components": "xyzw", "columns": 4}
+		slot += 4
+	layout["viewPosition"] = {"slot": slot, "components": "xyz"}
+	slot += 1
+	layout["viewNear"] = {"slot": slot, "components": "x"}
+	layout["viewFar"] = {"slot": slot, "components": "y"}
+	layout["viewTanHalfFov"] = {"slot": slot, "components": "z"}
+	layout["viewOrthoHeight"] = {"slot": slot, "components": "w"}
 	_synth_cache[key] = layout
 	return layout
 
@@ -1955,6 +2129,9 @@ func _synth_header(layout: Dictionary) -> String:
 		if int(layout[k].get("columns", 1)) == 3:
 			var slot := int(layout[k]["slot"])
 			s += "#define %s mat3(data[%d].xyz, data[%d].xyz, data[%d].xyz)\n" % [k, slot, slot + 1, slot + 2]
+		elif int(layout[k].get("columns", 1)) == 4:
+			var slot4 := int(layout[k]["slot"])
+			s += "#define %s mat4(data[%d], data[%d], data[%d], data[%d])\n" % [k, slot4, slot4 + 1, slot4 + 2, slot4 + 3]
 		else:
 			s += "#define %s data[%d].%s\n" % [k, int(layout[k]["slot"]), str(layout[k]["components"])]
 	return s
@@ -1998,6 +2175,13 @@ func _engine_value(name: String) -> Array:
 			return [_delta_time]
 		"frame":
 			return [float(_frame_index)]
+	if ViewContext.NAMES.has(name):
+		var camera := _current_camera()
+		var view_key := [screen, _tile_offset, _tile_full_resolution, camera]
+		if _view_globals_key != view_key:
+			_view_globals = ViewContext.view_globals(screen.x, screen.y, _tile_offset, _tile_full_resolution, camera)
+			_view_globals_key = view_key
+		return _view_globals[name]
 	return [0.0]
 
 func _comp_offsets(components: String) -> Array:
@@ -2551,6 +2735,15 @@ func _audio_layout(fn: String) -> Dictionary:
 
 var last_pack_error: String = ""
 
+# The program-camera renderers whose rotation parameter is in degrees and whose
+# shaders read radians (reference pipeline.js RADIAN_ROTATION_RENDERERS and
+# _withRotationRadians). A legacy 1.x edition keeps degrees.
+const RADIAN_ROTATION_RENDERERS := {"renderLandscape3d": true, "pointsRender": true, "pointsBillboardRender": true}
+
+func _rotation_in_radians(p: Dictionary) -> bool:
+	return _override_shaders_dir.is_empty() and str(p.get("namespace", "")) == "render" \
+		and RADIAN_ROTATION_RENDERERS.has(str(p.get("func", "")))
+
 func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) -> PackedByteArray:
 	last_pack_error = ""
 	var max_slot := 0
@@ -2574,6 +2767,11 @@ func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) ->
 		else:
 			var default_value = _default_for_uniform(globals, str(name))
 			vals = _value_floats(default_value) if default_value != null else [0.0]
+		if str(name) == "rotation" and _rotation_in_radians(p):
+			var radians := []
+			for degrees in vals:
+				radians.append(float(degrees) * PI / 180.0)
+			vals = radians
 		if spec is Dictionary and str(spec.get("type", "")) == "int" and vals.size() > 0:
 			var coerced := DiscreteInt.coerce_discrete_int(vals[0], spec.get("min"), spec.get("max"))
 			if not coerced["ok"]:
@@ -2588,6 +2786,9 @@ func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) ->
 					var source_index := column * 3 + row
 					if source_index < vals.size():
 						data[(slot + column) * 4 + row] = vals[source_index]
+		elif columns == 4:
+			for i in range(min(16, vals.size())):
+				data[slot * 4 + i] = vals[i]
 		else:
 			for i in range(min(offs.size(), vals.size())):
 				data[slot * 4 + offs[i]] = vals[i]
@@ -2960,6 +3161,243 @@ func _has_feedback(graph: Dictionary) -> bool:
 				return true
 	return false
 
+# reference Pipeline.simulationTextureKey: a global surface keys by its bare
+# name, and mesh attribute surfaces never hold simulation state.
+func _simulation_texture_key(tex_id) -> String:
+	if not (tex_id is String):
+		return ""
+	var id: String = tex_id
+	if not id.begins_with("global_"):
+		return id
+	var name := id.substr("global_".length())
+	if _mesh_attribute_re == null:
+		_mesh_attribute_re = RegEx.create_from_string("^mesh\\d+_(positions|normals|uvs)$")
+	if _mesh_attribute_re.search(name) != null:
+		return ""
+	return "global:" + name
+
+# The texture ids a pass writes (reference `pass.outputs || pass.storageTextures`).
+static func _pass_output_ids(p: Dictionary) -> Array:
+	var outputs = p.get("outputs")
+	if not (outputs is Dictionary):
+		outputs = p.get("storageTextures")
+	var ids := []
+	if outputs is Dictionary:
+		for k in outputs:
+			ids.append(outputs[k])
+	return ids
+
+static func _is_numeric_zero(value) -> bool:
+	return (value is int or value is float) and float(value) == 0.0
+
+# reference Pipeline.viewportCoversOutputs: a viewport at the origin whose size
+# equals every output's size writes the whole of each output.
+func _viewport_covers_outputs(p: Dictionary, uniforms: Dictionary, textures: Dictionary) -> bool:
+	var viewport = p.get("viewport")
+	if not (viewport is Dictionary):
+		return false
+	if not _is_numeric_zero(0 if viewport.get("x") == null else viewport.get("x")) \
+			or not _is_numeric_zero(0 if viewport.get("y") == null else viewport.get("y")):
+		return false
+	var width_spec = viewport.get("width") if viewport.get("width") != null else viewport.get("w")
+	var height_spec = viewport.get("height") if viewport.get("height") != null else viewport.get("h")
+	if width_spec == null or height_spec == null:
+		return false
+	var scoped := uniforms.duplicate()
+	var pass_uniforms = p.get("uniforms")
+	if pass_uniforms is Dictionary:
+		scoped.merge(pass_uniforms, true)
+	var width := _resolve_dim(width_spec, screen.x, scoped)
+	var height := _resolve_dim(height_spec, screen.y, scoped)
+	var outputs := _pass_output_ids(p)
+	if outputs.is_empty():
+		return false
+	for id in outputs:
+		var spec = textures.get(id) if id is String else null
+		if not (spec is Dictionary):
+			return false
+		if _resolve_dim(spec.get("width", "screen"), screen.x, uniforms) != width \
+				or _resolve_dim(spec.get("height", "screen"), screen.y, uniforms) != height:
+			return false
+	return true
+
+# reference Pipeline.analyzeSimulation. A texture that a frame reads before its
+# definite write, and writes in that frame, is simulation state. Its writers,
+# its earlier readers, and every earlier pass they depend on are step passes:
+# they run once per due simulation step. Every other pass runs once per render,
+# and the passes from the first scene colour reader on draw the scene last.
+# The reference's per-phase surface swaps have no Godot counterpart: every
+# double-buffered surface here keeps its final frame bindings (_end_frame),
+# which is the case the reference's swapPhaseSurfaces leaves alone.
+# Returns {"error": message} for a step pass that samples a mipmapped texture.
+func analyze_simulation(graph: Dictionary) -> Dictionary:
+	var passes: Array = graph.get("passes", [])
+	var textures: Dictionary = graph.get("textures") if graph.get("textures") is Dictionary else {}
+	var uniforms := {}
+	for p in passes:
+		var pass_uniforms = p.get("uniforms")
+		if pass_uniforms is Dictionary:
+			uniforms.merge(pass_uniforms, true)
+	var reads := []
+	var writes := []
+	var definite := []
+	for p in passes:
+		var outputs := []
+		for id in _pass_output_ids(p):
+			var key := _simulation_texture_key(id)
+			if key != "" and not outputs.has(key):
+				outputs.append(key)
+		var inputs := {}
+		var pass_inputs = p.get("inputs")
+		if pass_inputs is Dictionary:
+			for k in pass_inputs:
+				var key := _simulation_texture_key(pass_inputs[k])
+				if key != "":
+					inputs[key] = true
+		var partial_viewport: bool = _js_truthy(p.get("viewport")) and not _js_truthy(p.get("clear")) \
+			and not _viewport_covers_outputs(p, uniforms, textures)
+		var partial: bool = _js_truthy(p.get("drawMode")) or _js_truthy(p.get("blend")) or partial_viewport
+		if partial:
+			for key in outputs:
+				inputs[key] = true
+		reads.append(inputs)
+		writes.append(outputs)
+		definite.append(not _js_truthy(p.get("conditions")) and not partial)
+	var definitely_written := {}
+	var written := {}
+	var read_before_write := {}
+	for i in passes.size():
+		for key in reads[i]:
+			if definitely_written.has(key):
+				continue
+			if not read_before_write.has(key):
+				read_before_write[key] = []
+			read_before_write[key].append(i)
+		for key in writes[i]:
+			written[key] = true
+			if definite[i]:
+				definitely_written[key] = true
+	var state_keys := {}
+	for key in read_before_write:
+		if written.has(key):
+			state_keys[key] = true
+	var step_passes := {}
+	for i in passes.size():
+		for key in writes[i]:
+			if state_keys.has(key):
+				step_passes[i] = true
+				break
+	for key in state_keys:
+		for reader in read_before_write[key]:
+			step_passes[reader] = true
+	var changed := not step_passes.is_empty()
+	while changed:
+		changed = false
+		for member in step_passes.keys():
+			for j in range(member):
+				if step_passes.has(j):
+					continue
+				var depends := false
+				for key in writes[j]:
+					if reads[member].has(key) or writes[member].has(key):
+						depends = true
+						break
+				if not depends:
+					for key in writes[member]:
+						if reads[j].has(key):
+							depends = true
+							break
+				if depends:
+					step_passes[j] = true
+					changed = true
+	for i in step_passes:
+		var pass_inputs = passes[i].get("inputs")
+		if not (pass_inputs is Dictionary):
+			continue
+		for k in pass_inputs:
+			var id = pass_inputs[k]
+			var spec = textures.get(id) if id is String else null
+			if spec is Dictionary and spec.get("mipmaps") is bool and spec.get("mipmaps"):
+				return {"error": "Pass %s is a simulation step that samples the mipmapped texture %s; its mips regenerate once a render, not once a step" % [str(passes[i].get("id")), id]}
+	var scene_draw_passes := {}
+	var first_scene := -1
+	for i in passes.size():
+		var pass_inputs = passes[i].get("inputs")
+		if pass_inputs is Dictionary and pass_inputs.values().has("scene_color"):
+			first_scene = i
+			break
+	if first_scene >= 0:
+		for i in range(first_scene, passes.size()):
+			if not step_passes.has(i):
+				scene_draw_passes[i] = true
+	return {"stepPasses": step_passes, "stateKeys": state_keys, "sceneDrawPasses": scene_draw_passes}
+
+# reference isLegacy1xEdition(graph): a graph compiled for the 1.x shader
+# edition. Exported graphs carry the pragma string, compiled graphs its fields.
+func _is_legacy_1x_graph(graph: Dictionary) -> bool:
+	var shaders = graph.get("shaders")
+	if shaders is String:
+		if _legacy_pragma_re == null:
+			_legacy_pragma_re = RegEx.create_from_string("^1(?:\\.(?:0|[1-9][0-9]*)){0,2}$")
+		return _legacy_pragma_re.search(shaders) != null
+	return ShadersPragma.is_legacy_1x_edition(graph)
+
+# reference Pipeline.hasSimulation.
+func has_simulation(graph: Dictionary, plan: Dictionary) -> bool:
+	if _is_legacy_1x_graph(graph):
+		return false
+	return not (plan.get("stepPasses", {}) as Dictionary).is_empty()
+
+# The passes one simulation render runs, in order, each with the engine time,
+# deltaTime and frame it reads (reference Pipeline.advance and draw): every
+# due step runs the step passes at the step's time, then the other passes and
+# the scene passes run once at the render time.
+func simulation_schedule(plan: Dictionary, pass_count: int, normalized_time: float,
+		frame: int) -> Array:
+	var result: Dictionary = _simulation_clock.advance(normalized_time, true)
+	var steps: Array = result["steps"]
+	var first_frame: int = _simulation_clock.steps_since_start() - steps.size()
+	var step_passes: Dictionary = plan["stepPasses"]
+	var scene_passes: Dictionary = plan["sceneDrawPasses"]
+	var schedule := []
+	for index in steps.size():
+		var step_time: float = _simulation_clock.step_time(steps[index])
+		for i in pass_count:
+			if step_passes.has(i):
+				schedule.append([i, step_time, _simulation_clock.step_size(), first_frame + index])
+	for i in pass_count:
+		if not step_passes.has(i) and not scene_passes.has(i):
+			schedule.append([i, normalized_time, float(result["deltaTime"]), frame])
+	for i in pass_count:
+		if scene_passes.has(i):
+			schedule.append([i, normalized_time, float(result["deltaTime"]), frame])
+	return schedule
+
+# One graph pass with its repeats (reference executeGraphPass).
+func _run_graph_pass(p: Dictionary) -> void:
+	if _should_skip_pass(p):
+		_passes_skipped += 1
+		return
+	_passes_executed += 1
+	var rc := _repeat_count(p)
+	for _iter in rc:
+		if not execute_pass(p):
+			_passes_executed -= 1
+			continue
+		_update_frame_bindings(p)
+		if rc > 1:
+			_adopt_iteration_bindings(p)
+
+# Run one scheduled render of a simulation graph inside the open frame.
+func _run_simulation_render(graph: Dictionary, plan: Dictionary, normalized_time: float,
+		frame: int) -> void:
+	var passes: Array = graph.get("passes", [])
+	for entry in simulation_schedule(plan, passes.size(), normalized_time, frame):
+		_time = entry[1]
+		_delta_time = entry[2]
+		_frame_index = entry[3]
+		_run_graph_pass(passes[entry[0]])
+
 func _update_render_time(normalized_time: float) -> void:
 	_delta_time = normalized_time - _time if _has_time_reference else 0.0
 	if _delta_time < 0.0:
@@ -2974,6 +3412,15 @@ func render(graph: Dictionary, normalized_time: float = 0.25, presentation_times
 	apply_legacy_edition(graph)
 	_update_render_time(normalized_time)
 	allocate_textures(graph)
+	# A simulation graph runs on the fixed-step clock from freshly allocated
+	# surfaces: the first render takes one step and later renders at the same
+	# time take none (reference Pipeline.render -> advance/draw).
+	var plan := analyze_simulation(graph)
+	if plan.has("error"):
+		push_error("[nm_backend] " + str(plan["error"]))
+		return
+	var simulation := has_simulation(graph, plan)
+	_simulation_clock.reset()
 	# Feedback/state graphs (read-before-write, or any double-buffered surface) need the
 	# reference's settle count (8 frames at the pinned time, reference/04 §10). Otherwise a
 	# single deterministic pass.
@@ -2984,6 +3431,12 @@ func render(graph: Dictionary, normalized_time: float = 0.25, presentation_times
 		if _frame > 0:
 			_update_render_time(normalized_time)
 		_begin_frame()
+		if simulation:
+			_run_simulation_render(graph, plan, normalized_time, _frame)
+			_time = normalized_time
+			_generate_mipmaps()
+			_end_frame()
+			continue
 		for p in graph.get("passes", []):
 			if _should_skip_pass(p):
 				_passes_skipped += 1
@@ -3021,6 +3474,12 @@ func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> 
 		return []
 	apply_legacy_edition(graph)
 	allocate_textures(graph)
+	var plan := analyze_simulation(graph)
+	if plan.has("error"):
+		push_error("[nm_backend] " + str(plan["error"]))
+		return []
+	var simulation := has_simulation(graph, plan)
+	_simulation_clock.reset()
 	var dt := 1.0 / 600.0
 	var samples := []
 	for frame in range(1, total_frames + 1):
@@ -3029,16 +3488,21 @@ func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> 
 		_delta_time = dt
 		_frame_index = frame
 		_begin_frame()
-		for p in graph.get("passes", []):
-			if _should_skip_pass(p):
-				continue
-			var rc := _repeat_count(p)
-			for _iter in rc:
-				if not execute_pass(p):
+		if simulation:
+			var render_time := _time
+			_run_simulation_render(graph, plan, render_time, frame)
+			_time = render_time
+		else:
+			for p in graph.get("passes", []):
+				if _should_skip_pass(p):
 					continue
-				_update_frame_bindings(p)
-				if rc > 1:
-					_adopt_iteration_bindings(p)
+				var rc := _repeat_count(p)
+				for _iter in rc:
+					if not execute_pass(p):
+						continue
+					_update_frame_bindings(p)
+					if rc > 1:
+						_adopt_iteration_bindings(p)
 		# Regenerate mip chains of mipmapped textures from this frame's level-0
 		# contents (reference Pipeline.render -> backend.generateMipmaps).
 		_generate_mipmaps()

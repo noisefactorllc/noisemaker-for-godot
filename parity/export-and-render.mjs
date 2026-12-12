@@ -43,6 +43,7 @@ import { homedir } from 'node:os'
 import { dirname, resolve, basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resetReferenceState } from './reference_reset.mjs'
+import { legacyReferenceRoot, legacyRelease, loadLegacyEdition, routeProgram } from './legacy-route.mjs'
 import {
   SHADE_WINDOWED,
   normalizeShadeHeadless,
@@ -63,6 +64,22 @@ const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
 
 const HARNESS = join(REFERENCE_ROOT, 'vendor', 'shade-mcp', 'harness', 'index.js')
 const EXPORT_GRAPH = join(__dirname, '..', 'tools', 'export-graph.mjs')
+
+// The Godot runtime starts each render from a reset simulation clock with 600
+// steps per loop. A golden is valid only when the reference ran the same
+// simulation steps: one start step for the pinned 8-frame protocol, and one
+// step per frame for timed sampling.
+async function expectSimulationSteps (page, expected) {
+  const clock = await page.evaluate(() => {
+    const p = window.__noisemakerRenderingPipeline
+    if (!p?.hasSimulation) return null
+    return { stepsPerLoop: p.clock.stepsPerLoop, stepsSinceStart: p.clock.stepsSinceStart }
+  })
+  if (!clock) return
+  if (clock.stepsPerLoop !== 600 || clock.stepsSinceStart !== expected) {
+    throw new Error(`reference simulation ran ${clock.stepsSinceStart} steps at ${clock.stepsPerLoop} per loop; the protocol expects ${expected} at 600`)
+  }
+}
 const BROWSER_INSTALL_TIMEOUT_MS = 120000
 
 // The demo page's boot awaits a UI-helper module served from the project's CDN
@@ -370,9 +387,46 @@ async function main () {
   const programName = basename(opts.programPath).replace(/\.dsl$/, '')
   mkdirSync(opts.outDir, { recursive: true })
 
-  // ---- 1. Export the normalized graph JSON (no browser needed) -------------
+  // ---- 0. Route the program to the reference at the pin (legacy-route.mjs) --
+  const route = await routeProgram(programName, dsl, REFERENCE_ROOT)
   const { exportGraph } = await import(pathToFileURL(EXPORT_GRAPH).href)
-  const graph = await exportGraph(dsl)
+  if (route.kind === 'legacy-original') {
+    // A listed refusal: the reference must still refuse the program at the pin,
+    // at the listed stage with the listed codes.
+    const { migrate } = await import(pathToFileURL(join(REFERENCE_ROOT, 'shaders', 'src', 'lang', 'migration.js')).href)
+    let refused = null
+    try {
+      await exportGraph(migrate(dsl).source)
+    } catch (err) {
+      refused = err
+    }
+    const codes = [...new Set((refused?.diagnostics || []).map(d => d.code))].sort()
+    const expected = [...route.refusal.codes].sort()
+    if (!refused || JSON.stringify(codes) !== JSON.stringify(expected)) {
+      throw new Error(`${programName} is listed as a refusal with ${expected.join(', ')}, but the reference ` +
+        (refused ? `refuses it with ${codes.join(', ') || String(refused.message || refused)}` : 'compiles it'))
+    }
+  }
+  let legacy = null
+  let legacyRoot = null
+  if (route.edition) {
+    const release = legacyRelease(route.edition)
+    legacyRoot = legacyReferenceRoot(REFERENCE_ROOT, release.noisemakerRevision)
+    legacy = { release, ...(await loadLegacyEdition(REFERENCE_ROOT, legacyRoot, route.edition)) }
+  }
+  const routedDsl = route.source
+  writeFileSync(join(opts.outDir, `${programName}.route.json`), JSON.stringify({
+    kind: route.kind,
+    edition: route.edition,
+    ...(legacy && { release: legacy.release }),
+    ...(route.migration && { migration: route.migration }),
+    ...(route.refusal && { refusal: route.refusal }),
+    source: routedDsl
+  }, null, 2) + '\n')
+  nout(`[parity] route ${route.kind}${route.edition ? ` (shaders ${route.edition})` : ''}\n`)
+
+  // ---- 1. Export the normalized graph JSON (no browser needed) -------------
+  const graph = await exportGraph(routedDsl, legacy)
   const graphPath = join(opts.outDir, `${programName}.graph.json`)
   writeFileSync(graphPath, JSON.stringify(graph, null, 2) + '\n')
   nout(`[parity] wrote ${graphPath}\n`)
@@ -468,6 +522,24 @@ async function main () {
 
     await page.setViewportSize({ width: opts.size, height: opts.size })
 
+    if (legacy) {
+      // The 1.x edition's effects come from the legacy reference tree, served
+      // under /__nm_legacy__/ on the viewer's origin, through the reference
+      // renderer's host provider (canvas.js legacyShadersProvider), as a host
+      // loads a pinned 1.x edition.
+      await page.route('**/__nm_legacy__/**', async (routeRequest) => {
+        const pathname = decodeURIComponent(new URL(routeRequest.request().url()).pathname)
+        const rel = pathname.slice(pathname.indexOf('/__nm_legacy__/') + '/__nm_legacy__/'.length)
+        const file = resolve(legacyRoot, rel)
+        if (!file.startsWith(legacyRoot + '/') || !existsSync(file)) {
+          await routeRequest.fulfill({ status: 404, body: 'Not found' })
+          return
+        }
+        const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.json') ? 'application/json' : 'text/plain'
+        await routeRequest.fulfill({ status: 200, contentType: type, body: readFileSync(file) })
+      })
+    }
+
     // Wait for the demo's initial pipeline + DSL editor to be ready (the demo
     // boots with a default effect; __noisemakerRenderingPipeline is set then).
     await page.waitForFunction(() => !!window.__noisemakerRenderingPipeline &&
@@ -480,13 +552,47 @@ async function main () {
     // wrong surface (the bug that produced identical default goldens).
     const baselineId = await page.evaluate(() =>
       window.__noisemakerRenderingPipeline?.graph?.id ?? null)
+    if (legacy) {
+      await page.evaluate(async (manifestText) => {
+        const manifest = JSON.parse(manifestText)
+        const prefix = '/__nm_legacy__/shaders/effects'
+        const renderer = window.__noisemakerCanvasRenderer
+        if (!renderer) throw new Error('The viewer exposes no canvas renderer for the 1.x provider')
+        renderer._legacyEditions?.clear?.()
+        renderer._legacyShadersProvider = {
+          '*': {
+            manifest,
+            loadEffect: async (id) => {
+              const mod = await import(`${prefix}/${id}/definition.js`)
+              const instance = typeof mod.default === 'function' ? new mod.default() : mod.default
+              instance.shaders ??= {}
+              for (const [program, stages] of Object.entries(manifest[id]?.glsl || {})) {
+                const shader = instance.shaders[program] ??= {}
+                const base = `${prefix}/${id}/glsl/${program}`
+                const load = async (suffix) => {
+                  const res = await fetch(base + suffix)
+                  if (!res.ok) throw new Error(`Missing 1.x shader ${id}/${program}${suffix}`)
+                  return res.text()
+                }
+                if (stages === 'combined') shader.glsl = await load('.glsl')
+                else {
+                  if (stages.v) shader.vertex = await load('.vert')
+                  if (stages.f) shader.fragment = await load('.frag')
+                }
+              }
+              return { instance }
+            }
+          }
+        }
+      }, readFileSync(join(legacyRoot, 'shaders', 'effects', 'manifest.json'), 'utf8'))
+    }
     await page.evaluate((src) => {
       const editor = document.getElementById('dsl-editor')
       const runBtn = document.getElementById('dsl-run-btn')
       editor.value = src
       editor.dispatchEvent(new Event('input', { bubbles: true }))
       runBtn.click()
-    }, dsl)
+    }, routedDsl)
     await page.waitForFunction((base) => {
       const s = (document.getElementById('status')?.textContent || '').toLowerCase()
       if (s.includes('error') || s.includes('failed')) {
@@ -630,28 +736,12 @@ async function main () {
           input.dispatchEvent(new Event('input', { bubbles: true }))
         })
       }
-      const cpuOverlays = graph.passes
-        .filter(pass => ['fibers', 'scratches', 'strayHair'].includes(pass.func))
-        .map(pass => ({ nodeId: pass.nodeId, effectKey: pass.effectKey, uniforms: pass.uniforms }))
-      if (cpuOverlays.length) {
-        await page.evaluate(async passes => {
-          const pipeline = window.__noisemakerRenderingPipeline
-          if (!pipeline?.checkAsyncRegen || !pipeline?.whenAsyncInitsSettled) {
-            throw new Error('async overlay regeneration unavailable')
-          }
-          for (const pass of passes) {
-            pipeline.checkAsyncRegen(pass.nodeId, pass.effectKey, pass.uniforms)
-          }
-          await pipeline.whenAsyncInitsSettled()
-        }, cpuOverlays)
-      }
-      // Keep completed CPU overlays and text while clearing prior frame state.
+      // Keep the text canvas while clearing prior frame state. The reference
+      // draws fibers, scratches and strayHair in their shaders, so text is the
+      // only external overlay.
       const overlayBindings = graph.passes
-        .filter(pass => ['fibers', 'scratches', 'strayHair', 'text'].includes(pass.func))
-        .map(pass => pass.inputs?.textTex
-          ? { id: pass.inputs.textTex, uniform: 'textTex' }
-          : { id: pass.inputs?.overlayTex, uniform: 'overlayTex' })
-        .filter(binding => binding.id)
+        .filter(pass => pass.func === 'text' && pass.inputs?.textTex)
+        .map(pass => ({ id: pass.inputs.textTex, uniform: 'textTex' }))
       const overlayTextureIds = overlayBindings.map(binding => binding.id)
       const reset = await page.evaluate(resetReferenceState, overlayTextureIds)
       if (reset.error) throw new Error(`state reset failed: ${reset.error}`)
@@ -776,6 +866,9 @@ async function main () {
       const everyFrames = opts.sampleEvery * 60
       const totalFrames = opts.runSeconds * 60
       const numSamples = Math.max(1, Math.floor(totalFrames / everyFrames))
+      // Godot samples from fresh simulation state on a reset clock; clear the
+      // reference's simulation textures and clock the same way.
+      await page.evaluate(() => window.__noisemakerRenderingPipeline?.resetSimulation?.())
       for (let s = 0; s < numSamples; s++) {
         await page.evaluate(({ everyFrames, startFrame }) => {
           const p = window.__noisemakerRenderingPipeline
@@ -784,6 +877,7 @@ async function main () {
             if (p && p.render) p.render(t)
           }
         }, { everyFrames, startFrame: s * everyFrames })
+        await expectSimulationSteps(page, (s + 1) * everyFrames)
         const buf = await capture(page, globals)
         const sec = (s + 1) * opts.sampleEvery
         const sp = join(opts.outDir, `${programName}.golden.t${sec}.png`)
@@ -803,6 +897,7 @@ async function main () {
           else if (r && r.render) r.render(time)
         }
       }, { time: opts.time, frames: 8 })
+      await expectSimulationSteps(page, 1)
       pngBuffer = await capture(page, globals)
     }
 

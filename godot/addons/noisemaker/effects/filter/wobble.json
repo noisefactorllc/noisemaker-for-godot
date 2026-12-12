@@ -14,14 +14,20 @@
       "uniform": "speed",
       "min": 0,
       "max": 5,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "range": {
       "type": "float",
       "default": 0.5,
       "uniform": "range",
       "min": 0,
-      "max": 5
+      "max": 5,
+      "ui": {
+        "control": "slider"
+      }
     },
     "wrap": {
       "type": "int",
@@ -31,6 +37,9 @@
         "mirror": 0,
         "repeat": 1,
         "clamp": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     }
   },
@@ -52,5 +61,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input coordinates by resolution-proportional UV offsets",
+  "loopLevel": "exact"
 }

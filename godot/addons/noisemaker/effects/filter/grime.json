@@ -14,14 +14,20 @@
       "uniform": "strength",
       "min": 0,
       "max": 1,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "seed": {
       "type": "int",
       "default": 1,
       "uniform": "seed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -41,5 +47,7 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search filter, synth\n\nsolid(color: #ffffff)\n .grime(strength: 1)\n.write(o0)"
+  "defaultProgram": "search filter, synth\n\nsolid(color: #ffffff)\n .grime(strength: 1)\n.write(o0)",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

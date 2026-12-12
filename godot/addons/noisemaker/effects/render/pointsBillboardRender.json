@@ -23,11 +23,20 @@
         "triangle": 5,
         "star": 6,
         "soft": 7
+      },
+      "ui": {
+        "category": "source",
+        "control": "dropdown"
       }
     },
-    "tex": {
+    "spriteTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "blendMode": {
       "type": "int",
@@ -36,6 +45,10 @@
       "choices": {
         "additive": 0,
         "alpha": 1
+      },
+      "ui": {
+        "category": "visual",
+        "control": "dropdown"
       }
     },
     "depositOpacity": {
@@ -43,56 +56,88 @@
       "default": 20,
       "uniform": "depositOpacity",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "pointSize": {
       "type": "float",
       "default": 8,
       "uniform": "pointSize",
       "min": 1,
-      "max": 64
+      "max": 64,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "sizeVariation": {
       "type": "float",
       "default": 0,
       "uniform": "sizeVariation",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "rotationVar": {
       "type": "float",
       "default": 0,
       "uniform": "rotationVar",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "seed": {
       "type": "int",
       "default": 42,
       "uniform": "seed",
       "min": 0,
-      "max": 1000
+      "max": 1000,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "density": {
       "type": "float",
       "default": 50,
       "uniform": "density",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "intensity": {
       "type": "float",
       "default": 75,
       "uniform": "intensity",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "inputIntensity": {
       "type": "float",
       "default": 10.15,
       "uniform": "inputIntensity",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "visual",
+        "control": "slider"
+      }
     },
     "viewMode": {
       "type": "int",
@@ -104,270 +149,103 @@
         "flat": 0,
         "ortho": 1,
         "perspective": 2
+      },
+      "ui": {
+        "category": "view",
+        "control": "dropdown"
       }
     },
-    "rotateX": {
-      "type": "float",
-      "default": 0.3,
-      "uniform": "rotateX",
+    "rotation": {
+      "type": "vec3",
+      "default": [
+        17.1887,
+        0,
+        0
+      ],
+      "uniform": "rotation",
       "min": 0,
-      "max": 6.283185
+      "max": 360,
+      "ui": {
+        "category": "view",
+        "control": "vector3"
+      }
     },
-    "rotateY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateY",
-      "min": 0,
-      "max": 6.283185
+    "translation": {
+      "type": "vec3",
+      "default": [
+        0,
+        0,
+        0
+      ],
+      "uniform": "translation",
+      "min": -100,
+      "max": 100,
+      "ui": {
+        "category": "view",
+        "control": "vector3"
+      }
     },
-    "rotateZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "rotateZ",
-      "min": 0,
-      "max": 6.283185
-    },
-    "viewScale": {
+    "zoom": {
       "type": "float",
       "default": 0.8,
-      "uniform": "viewScale",
-      "min": 0.1,
-      "max": 10
-    },
-    "posX": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posX",
-      "min": -50,
-      "max": 50
-    },
-    "posY": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posY",
-      "min": -50,
-      "max": 50
-    },
-    "posZ": {
-      "type": "float",
-      "default": 0,
-      "uniform": "posZ",
-      "min": -200,
-      "max": 200
-    },
-    "fieldOfView": {
-      "type": "float",
-      "default": 60,
-      "uniform": "fieldOfView",
-      "min": 10,
-      "max": 150
+      "uniform": "zoom",
+      "min": 0.01,
+      "max": 100,
+      "ui": {
+        "category": "view",
+        "control": "slider"
+      }
     },
     "sizeDistance": {
       "type": "float",
       "default": 0,
       "uniform": "sizeDistance",
       "min": 0,
-      "max": 500
+      "max": 12.5,
+      "ui": {
+        "category": "distance",
+        "control": "slider"
+      }
     },
     "brightnessDistance": {
       "type": "float",
       "default": 0,
       "uniform": "brightnessDistance",
       "min": 0,
-      "max": 500
+      "max": 12.5,
+      "ui": {
+        "category": "distance",
+        "control": "slider"
+      }
     },
     "aperture": {
       "type": "float",
       "default": 0,
       "uniform": "aperture",
       "min": 0,
-      "max": 20
+      "max": 20,
+      "ui": {
+        "category": "focus",
+        "control": "slider"
+      }
     },
     "focalDistance": {
       "type": "float",
-      "default": 80,
+      "default": 2,
       "uniform": "focalDistance",
-      "min": 1,
-      "max": 500
-    }
-  },
-  "uniformLayouts": {
-    "diffuse": {
-      "resolution": {
-        "slot": 0,
-        "components": "xy"
-      },
-      "intensity": {
-        "slot": 0,
-        "components": "z"
-      },
-      "aperture": {
-        "slot": 0,
-        "components": "w"
-      },
-      "viewMode": {
-        "slot": 1,
-        "components": "x"
-      },
-      "blendMode": {
-        "slot": 1,
-        "components": "y"
+      "min": 0,
+      "max": 12.5,
+      "ui": {
+        "category": "focus",
+        "control": "slider"
       }
     },
-    "copy": {
-      "resolution": {
-        "slot": 0,
-        "components": "xy"
-      }
-    },
-    "deposit": {
-      "resolution": {
-        "slot": 0,
-        "components": "xy"
-      },
-      "density": {
-        "slot": 0,
-        "components": "z"
-      },
-      "pointSize": {
-        "slot": 0,
-        "components": "w"
-      },
-      "sizeVariation": {
-        "slot": 1,
-        "components": "x"
-      },
-      "rotationVar": {
-        "slot": 1,
-        "components": "y"
-      },
-      "seed": {
-        "slot": 1,
-        "components": "z"
-      },
-      "rotateX": {
-        "slot": 1,
-        "components": "w"
-      },
-      "rotateY": {
-        "slot": 2,
-        "components": "x"
-      },
-      "rotateZ": {
-        "slot": 2,
-        "components": "y"
-      },
-      "viewScale": {
-        "slot": 2,
-        "components": "z"
-      },
-      "posX": {
-        "slot": 2,
-        "components": "w"
-      },
-      "posY": {
-        "slot": 3,
-        "components": "x"
-      },
-      "posZ": {
-        "slot": 3,
-        "components": "y"
-      },
-      "fieldOfView": {
-        "slot": 3,
-        "components": "z"
-      },
-      "sizeDistance": {
-        "slot": 3,
-        "components": "w"
-      },
-      "brightnessDistance": {
-        "slot": 4,
-        "components": "x"
-      },
-      "aperture": {
-        "slot": 4,
-        "components": "y"
-      },
-      "focalDistance": {
-        "slot": 4,
-        "components": "z"
-      },
-      "shapeMode": {
-        "slot": 4,
-        "components": "w"
-      },
-      "depositOpacity": {
-        "slot": 5,
-        "components": "x"
-      }
-    },
-    "blend": {
-      "resolution": {
-        "slot": 0,
-        "components": "xy"
-      },
-      "inputIntensity": {
-        "slot": 0,
-        "components": "z"
-      },
-      "blendMode": {
-        "slot": 0,
-        "components": "w"
-      }
-    },
-    "depthKeys": {
-      "rotateX": {
-        "slot": 0,
-        "components": "x"
-      },
-      "rotateY": {
-        "slot": 0,
-        "components": "y"
-      },
-      "posZ": {
-        "slot": 0,
-        "components": "z"
-      }
-    },
-    "depthMerge": {
-      "runLength": {
-        "slot": 0,
-        "components": "x"
-      }
-    },
-    "spriteMeanTiles": {
-      "shapeMode": {
-        "slot": 0,
-        "components": "x"
-      },
-      "aperture": {
-        "slot": 0,
-        "components": "y"
-      },
-      "viewMode": {
-        "slot": 0,
-        "components": "z"
-      }
-    },
-    "spriteMean": {
-      "shapeMode": {
-        "slot": 0,
-        "components": "x"
-      },
-      "aperture": {
-        "slot": 0,
-        "components": "y"
-      },
-      "viewMode": {
-        "slot": 0,
-        "components": "z"
-      }
-    },
-    "clearDefocus": {
-      "clearValue": {
-        "slot": 0,
-        "components": "x"
+    "stateSize": {
+      "type": "int",
+      "default": 256,
+      "uniform": "stateSize",
+      "ui": {
+        "control": false
       }
     }
   },
@@ -380,9 +258,8 @@
       },
       "uniforms": {
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "posZ": "posZ"
+        "rotation": "rotation",
+        "translation": "translation"
       },
       "outputs": {
         "fragColor": "depthOrderA"
@@ -418,9 +295,8 @@
       },
       "uniforms": {
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "posZ": "posZ"
+        "rotation": "rotation",
+        "translation": "translation"
       },
       "outputs": {
         "fragColor": "depthOrderA"
@@ -1068,7 +944,7 @@
       "name": "spriteMeanTiles",
       "program": "spriteMeanTiles",
       "inputs": {
-        "spriteTex": "tex"
+        "spriteTex": "spriteTex"
       },
       "uniforms": {
         "shapeMode": "shapeMode",
@@ -1162,7 +1038,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1176,14 +1052,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1230,7 +1101,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1244,14 +1115,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1325,7 +1191,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1339,14 +1205,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1383,7 +1244,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1397,14 +1258,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1441,7 +1297,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1455,14 +1311,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1499,7 +1350,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1513,14 +1364,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1560,7 +1406,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1574,14 +1420,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1621,7 +1462,7 @@
         "xyzTex": "global_xyz",
         "rgbaTex": "global_rgba",
         "orderTex": "depthOrderA",
-        "spriteTex": "tex",
+        "spriteTex": "spriteTex",
         "spriteMeanTex": "spriteMean"
       },
       "uniforms": {
@@ -1635,14 +1476,9 @@
         "rotationVar": "rotationVar",
         "seed": "seed",
         "viewMode": "viewMode",
-        "rotateX": "rotateX",
-        "rotateY": "rotateY",
-        "rotateZ": "rotateZ",
-        "viewScale": "viewScale",
-        "posX": "posX",
-        "posY": "posY",
-        "posZ": "posZ",
-        "fieldOfView": "fieldOfView",
+        "rotation": "rotation",
+        "translation": "translation",
+        "zoom": "zoom",
         "sizeDistance": "sizeDistance",
         "brightnessDistance": "brightnessDistance",
         "aperture": "aperture",
@@ -1734,5 +1570,20 @@
       "height": "100%",
       "format": "rgba16f"
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "spriteTex"
+  },
+  "tiling": "none",
+  "tilingReason": "reads shared particle state buffers and scatters billboard geometry across the full frame",
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader",
+      "resources": {
+        "global_xyz": "read",
+        "global_rgba": "read"
+      }
+    }
+  ]
 }

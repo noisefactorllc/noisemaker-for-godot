@@ -49,11 +49,14 @@ render(o0)
 		quit(1)
 		return
 
-	# Overlapping CCW triangles on the left test depth. The clockwise triangle on the
-	# right tests culling; a later CCW copy makes the resolved mesh count observable.
+	# Overlapping CCW triangles on the left test depth. The program camera looks down
+	# -Z from +Z, so the first triangle (Z = 1, lit) is nearer than the second
+	# (Z = -1, facing away from the light). The second draws later, so only the depth
+	# test keeps the first. The clockwise triangle on the right tests culling; a
+	# later CCW copy makes the resolved mesh count observable.
 	var positions := PackedFloat32Array([
-		-0.9, -0.6, -1.0, 1.0,  -0.1, -0.6, -1.0, 1.0,  -0.5, 0.6, -1.0, 1.0,
 		-0.9, -0.6,  1.0, 1.0,  -0.1, -0.6,  1.0, 1.0,  -0.5, 0.6,  1.0, 1.0,
+		-0.9, -0.6, -1.0, 1.0,  -0.1, -0.6, -1.0, 1.0,  -0.5, 0.6, -1.0, 1.0,
 		 0.1, -0.6,  0.0, 1.0,   0.5,  0.6,  0.0, 1.0,   0.9, -0.6,  0.0, 1.0,
 		 0.1, -0.6,  0.0, 1.0,   0.9, -0.6,  0.0, 1.0,   0.5,  0.6,  0.0, 1.0,
 	])

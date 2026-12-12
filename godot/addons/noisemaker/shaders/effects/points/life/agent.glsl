@@ -14,7 +14,7 @@ layout(set = 0, binding = 2) uniform sampler2D velTex;      // [vx, vy, age, see
 layout(set = 0, binding = 3) uniform sampler2D rgbaTex;     // [r, g, b, a]
 layout(set = 0, binding = 4) uniform sampler2D dataTex;     // [typeId, mass, 0, 0] - internal
 layout(set = 0, binding = 5) uniform sampler2D forceMatrix; // [strength, prefDist, curveShape, 1]
-layout(set = 0, binding = 6) uniform sampler2D inputTex;    // Source texture for color sampling
+layout(set = 0, binding = 6) uniform sampler2D baseColorTex; // Birth color preserved across frames
 layout(set = 0, binding = 7) uniform sampler2D diffuseTex;  // Optional diffuse map
 
 // Output state (MRT with 4 outputs)
@@ -278,7 +278,7 @@ void main() {
     age += 0.016;
 
     // Output updated state
-    outXYZ = vec4(pos, 0.0, 1.0);
+    outXYZ = vec4(pos, 0.0, alive);
     outVel = vec4(velocity, age, seed);
 
 	if (diffuseActive > 0.5) {
@@ -286,7 +286,7 @@ void main() {
     } else if (useTypeColor != 0.0) {
 		outRGBA = vec4(typeColor(int(typeId), int(typeCount)), 1.0);
     } else {
-        outRGBA = texture(inputTex, pos);
+        outRGBA = texelFetch(baseColorTex, coord, 0);
     }
 
     outData = vec4(typeId, mass, 0.0, 1.0);

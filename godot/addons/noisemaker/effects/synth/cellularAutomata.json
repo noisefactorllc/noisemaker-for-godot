@@ -8,9 +8,14 @@
   ],
   "description": "2D cellular automata with rule presets",
   "globals": {
-    "tex": {
+    "seedTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "zoom": {
       "type": "int",
@@ -23,6 +28,9 @@
         "x16": 16,
         "x32": 32,
         "x64": 64
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "ruleIndex": {
@@ -48,6 +56,29 @@
         "simpleReplicator": 15,
         "waffles": 16,
         "pondLife": 17
+      },
+      "displayOrder": [
+        "amoeba",
+        "anneal",
+        "classicLife",
+        "coral",
+        "dayNight",
+        "diamoeba",
+        "gliderWalk",
+        "highlife",
+        "lifeWithoutDeath",
+        "maze",
+        "morley",
+        "pondLife",
+        "replicator",
+        "seeds",
+        "simpleReplicator",
+        "size2x2",
+        "size34Life",
+        "waffles"
+      ],
+      "ui": {
+        "control": "dropdown"
       }
     },
     "smoothing": {
@@ -62,6 +93,9 @@
         "catmullRom4x4": 4,
         "bSpline3x3": 5,
         "bSpline4x4": 6
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "seed": {
@@ -69,33 +103,49 @@
       "default": 1,
       "uniform": "seed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": false
+      }
     },
     "speed": {
       "type": "float",
       "default": 10,
       "uniform": "speed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "resetState": {
       "type": "boolean",
       "default": false,
-      "uniform": "resetState"
+      "uniform": "resetState",
+      "ui": {
+        "control": "button"
+      }
     },
     "weight": {
       "type": "float",
       "default": 0,
       "uniform": "weight",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "input",
+        "control": "slider"
+      }
     },
     "source": {
       "type": "int",
       "default": 0,
       "uniform": "source",
       "min": 0,
-      "max": 7
+      "max": 7,
+      "ui": {
+        "control": false
+      }
     }
   },
   "passes": [
@@ -104,7 +154,7 @@
       "program": "caFb",
       "inputs": {
         "bufTex": "global_ca_state",
-        "tex": "tex"
+        "tex": "seedTex"
       },
       "outputs": {
         "fragColor": "global_ca_state"
@@ -117,7 +167,7 @@
         "fbTex": "global_ca_state",
         "prevFrameTex": "global_ca_state",
         "bufTex": "global_ca_state",
-        "tex": "tex"
+        "tex": "seedTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -214,5 +264,10 @@
         "components": "z"
       }
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "seedTex"
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame cellular automata state (global_ca_state)"
 }

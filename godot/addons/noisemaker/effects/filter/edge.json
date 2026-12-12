@@ -16,6 +16,9 @@
         "fine": 0,
         "bold": 1,
         "contour": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "level": {
@@ -23,7 +26,10 @@
       "default": 50,
       "uniform": "level",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "contourSide": {
       "type": "int",
@@ -32,6 +38,9 @@
       "choices": {
         "lower": 0,
         "upper": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "size": {
@@ -41,6 +50,9 @@
       "choices": {
         "kernel5x5": 1,
         "kernel7x7": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "channel": {
@@ -50,6 +62,9 @@
       "choices": {
         "color": 0,
         "luminance": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "amount": {
@@ -57,7 +72,10 @@
       "default": 100,
       "uniform": "amount",
       "min": 0,
-      "max": 500
+      "max": 500,
+      "ui": {
+        "control": "slider"
+      }
     },
     "invert": {
       "type": "int",
@@ -66,6 +84,9 @@
       "choices": {
         "off": 0,
         "on": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "threshold": {
@@ -73,7 +94,10 @@
       "default": 0,
       "uniform": "threshold",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "blend": {
       "type": "int",
@@ -89,6 +113,20 @@
         "normal": 6,
         "overlay": 7,
         "screen": 8
+      },
+      "displayOrder": [
+        "add",
+        "darken",
+        "difference",
+        "dodge",
+        "lighten",
+        "multiply",
+        "normal",
+        "overlay",
+        "screen"
+      ],
+      "ui": {
+        "control": "dropdown"
       }
     },
     "mix": {
@@ -96,7 +134,10 @@
       "default": 100,
       "uniform": "mixAmt",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -111,5 +152,14 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "size",
+    "add": 1,
+    "renderScale": true,
+    "min": 1,
+    "max": 3
+  },
+  "loopLevel": "exact"
 }

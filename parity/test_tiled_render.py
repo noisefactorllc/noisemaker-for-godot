@@ -52,9 +52,13 @@ HEADER = "search synth, filter, classicNoisedeck\n"
 CASES = {
     # cga anchors its block grid and base sample to the full image.
     "cga": HEADER + f"{NOISE}.effects(effect: 200, effectAmt: 8).write(o0)\nrender(o0)",
-    # zoomBlur samples along full-image taps clamped to the tile budget.
+    # zoomBlur samples along full-image taps clamped to the tile budget. The
+    # case keeps the identity transform chain, as the pinned reference's
+    # classic effects tiling test does: rotation, scale, offset and flip
+    # resample the input across the whole frame, which no per-tile input can
+    # supply, so a transformed chain is outside the tile mapping under test.
     "zoomBlur": (
-        HEADER + f"{NOISE}.effects(effect: 230, effectAmt: 2, scaleAmt: 120, rotation: 15)"
+        HEADER + f"{NOISE}.effects(effect: 230, effectAmt: 2)"
         ".write(o0)\nrender(o0)"
     ),
     # bloom samples a neighborhood of the full-image coordinate.

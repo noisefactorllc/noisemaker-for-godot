@@ -17,6 +17,9 @@
         "wind": 0,
         "blast": 1,
         "stagger": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "direction": {
@@ -26,6 +29,9 @@
       "choices": {
         "fromLeft": 0,
         "fromRight": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "strength": {
@@ -33,14 +39,20 @@
       "default": 90,
       "uniform": "strength",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "threshold": {
       "type": "float",
       "default": 10,
       "uniform": "threshold",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -55,5 +67,12 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "strength",
+    "scale": 1.52,
+    "max": 140
+  },
+  "loopLevel": "exact"
 }

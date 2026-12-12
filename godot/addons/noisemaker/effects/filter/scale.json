@@ -46,6 +46,9 @@
         "mirror": 0,
         "repeat": 1,
         "clamp": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     }
   },
@@ -61,5 +64,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "scales input coordinates around a center across the full frame",
+  "loopLevel": "exact"
 }

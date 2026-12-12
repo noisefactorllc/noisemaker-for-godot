@@ -5,7 +5,7 @@
 extends RefCounted
 
 const ALIAS_EOL_DATE := "2028-06-01"
-const MIGRATION_REVISION := 5
+const MIGRATION_REVISION := 9
 
 const MIGRATION_ENTRIES := [
 	{"revision": 1, "kind": "rule", "name": "camera"},
@@ -63,6 +63,35 @@ const MIGRATION_ENTRIES := [
 	{"revision": 4, "kind": "renameParam", "op": "synth3d.reactionDiffusion3d", "from": "source", "to": "seedVol"},
 	{"revision": 4, "kind": "renameParam", "op": "synth3d.reactionDiffusion3d", "from": "geoSource", "to": "seedGeo"},
 	{"revision": 5, "kind": "rule", "name": "meshAndLitCamera"},
+	{"revision": 6, "kind": "rule", "name": "mergeClassicNoise"},
+	{"revision": 6, "kind": "mergeEffect", "from": "classicNoisedeck.noise", "to": "synth.noise"},
+	{"revision": 6, "kind": "mergeEffect", "from": "synth.noise", "to": "synth.noise"},
+	{"revision": 6, "kind": "renameParam", "op": "classicNoisedeck.noise", "from": "xScale", "to": "scaleX"},
+	{"revision": 6, "kind": "renameParam", "op": "classicNoisedeck.noise", "from": "yScale", "to": "scaleY"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "refractAmt", "toOp": "filter.refract", "toParam": "amount"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "kaleido", "toOp": "filter.kaleido", "toParam": "sides"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "metric", "toOp": "filter.kaleido", "toParam": "metric"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "palette", "toOp": "filter.palette", "toParam": "index"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "cyclePalette", "toOp": "filter.palette", "toParam": "rotation"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "rotatePalette", "toOp": "filter.palette", "toParam": "offset"},
+	{"revision": 6, "kind": "splitParam", "fromOp": "classicNoisedeck.noise", "fromParam": "repeatPalette", "toOp": "filter.palette", "toParam": "repeat"},
+	{"revision": 7, "kind": "rule", "name": "retireClassicEffects", "pragmaFirst": true},
+	{"revision": 8, "kind": "rule", "name": "mergeClassicShapes"},
+	{"revision": 8, "kind": "mergeEffect", "from": "classicNoisedeck.shapes", "to": "synth.shape"},
+	{"revision": 8, "kind": "mergeEffect", "from": "synth.shape", "to": "synth.shape"},
+	{"revision": 8, "kind": "splitParam", "fromOp": "classicNoisedeck.shapes", "fromParam": "palette", "toOp": "filter.palette", "toParam": "index"},
+	{"revision": 8, "kind": "splitParam", "fromOp": "classicNoisedeck.shapes", "fromParam": "cyclePalette", "toOp": "filter.palette", "toParam": "rotation"},
+	{"revision": 8, "kind": "splitParam", "fromOp": "classicNoisedeck.shapes", "fromParam": "rotatePalette", "toOp": "filter.palette", "toParam": "offset"},
+	{"revision": 8, "kind": "splitParam", "fromOp": "classicNoisedeck.shapes", "fromParam": "repeatPalette", "toOp": "filter.palette", "toParam": "repeat"},
+	{"revision": 9, "kind": "rule", "name": "mergeClassicCellNoise"},
+	{"revision": 9, "kind": "mergeEffect", "from": "classicNoisedeck.cellNoise", "to": "synth.cell"},
+	{"revision": 9, "kind": "mergeEffect", "from": "synth.cell", "to": "synth.cell"},
+	{"revision": 9, "kind": "renameParam", "op": "classicNoisedeck.cellNoise", "from": "smooth", "to": "cellSmooth"},
+	{"revision": 9, "kind": "splitEffect", "fromOp": "classicNoisedeck.cellNoise", "toOp": "filter.invert"},
+	{"revision": 9, "kind": "splitParam", "fromOp": "classicNoisedeck.cellNoise", "fromParam": "palette", "toOp": "filter.palette", "toParam": "index"},
+	{"revision": 9, "kind": "splitParam", "fromOp": "classicNoisedeck.cellNoise", "fromParam": "cyclePalette", "toOp": "filter.palette", "toParam": "rotation"},
+	{"revision": 9, "kind": "splitParam", "fromOp": "classicNoisedeck.cellNoise", "fromParam": "rotatePalette", "toOp": "filter.palette", "toParam": "offset"},
+	{"revision": 9, "kind": "splitParam", "fromOp": "classicNoisedeck.cellNoise", "fromParam": "repeatPalette", "toOp": "filter.palette", "toParam": "repeat"},
 ]
 
 static func revision_of(entries: Array) -> int:
@@ -144,3 +173,50 @@ static func renamed_input_aliases_for(op: String, entries: Array = MIGRATION_ENT
 		if entry is Dictionary and str(entry.get("kind", "")) == "renameParam" and ops.has(str(entry.get("op", ""))):
 			out[str(entry["from"])] = str(entry["to"])
 	return out
+
+static func is_merge_or_rename_origin(origin_op, op, entries: Array = MIGRATION_ENTRIES) -> bool:
+	if not (origin_op is String) or origin_op == "" or not (op is String) or op == "":
+		return false
+	var visited := {origin_op: true}
+	var queue := [origin_op]
+	while not queue.is_empty():
+		var current: String = queue.pop_front()
+		for entry in entries:
+			if not (entry is Dictionary) or not _renames_effect(entry) or str(entry.get("from", "")) != current:
+				continue
+			var to := str(entry.get("to", ""))
+			if to == op:
+				return true
+			if not visited.has(to):
+				visited[to] = true
+				queue.append(to)
+	return false
+
+static func _matches_split_target(entry, origin_op: String, op: String, entries: Array) -> bool:
+	if not (entry is Dictionary):
+		return false
+	var kind := str(entry.get("kind", ""))
+	if kind != "splitParam" and kind != "splitEffect":
+		return false
+	var from_op := str(entry.get("fromOp", ""))
+	var to_op := str(entry.get("toOp", ""))
+	return (from_op == origin_op or is_merge_or_rename_origin(origin_op, from_op, entries)) \
+		and (to_op == op or is_merge_or_rename_origin(to_op, op, entries))
+
+static func is_valid_split_origin(origin_op, op, entries: Array = MIGRATION_ENTRIES) -> bool:
+	if not (origin_op is String) or origin_op == "" or not (op is String) or op == "":
+		return false
+	for entry in entries:
+		if _matches_split_target(entry, origin_op, op, entries):
+			return true
+	return false
+
+static func is_valid_draw_origin(origin_op, op, entries: Array = MIGRATION_ENTRIES) -> bool:
+	return is_merge_or_rename_origin(origin_op, op, entries) or is_valid_split_origin(origin_op, op, entries)
+
+static func draw_key_split_param_name(origin_op: String, op: String, param: String, entries: Array = MIGRATION_ENTRIES) -> String:
+	for entry in entries:
+		if entry is Dictionary and str(entry.get("kind", "")) == "splitParam" \
+				and _matches_split_target(entry, origin_op, op, entries) and str(entry.get("toParam", "")) == param:
+			return draw_key_param_name(origin_op, str(entry.get("fromParam", "")), entries)
+	return draw_key_param_name(origin_op, param, entries)

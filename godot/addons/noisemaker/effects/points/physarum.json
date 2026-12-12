@@ -11,66 +11,115 @@
     "heightTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "fieldActive"
+      "colorModeUniform": "fieldActive",
+      "unset": "chain",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "diffuseTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "diffuseActive"
+      "colorModeUniform": "diffuseActive",
+      "unset": "own",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "moveSpeed": {
       "type": "float",
       "default": 1.78,
       "uniform": "moveSpeed",
       "min": 0.05,
-      "max": 3
+      "max": 3,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "turnSpeed": {
       "type": "float",
       "default": 1,
       "uniform": "turnSpeed",
       "min": 0,
-      "max": 3.14159
+      "max": 3.14159,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "sensorAngle": {
       "type": "float",
       "default": 1.26,
       "uniform": "sensorAngle",
       "min": 0.1,
-      "max": 1.5
+      "max": 1.5,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "sensorDistance": {
       "type": "float",
       "default": 0.03,
       "uniform": "sensorDistance",
       "min": 0.002,
-      "max": 0.1
+      "max": 0.1,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "inputWeight": {
-      "type": "float",
+      "type": "int",
       "default": 0,
       "uniform": "inputWeight",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "deposit": {
       "type": "float",
       "default": 0.5,
       "uniform": "deposit",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "category": "chemistry",
+        "control": "slider"
+      }
     },
     "decay": {
       "type": "float",
       "default": 0.1,
       "uniform": "decay",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "category": "chemistry",
+        "control": "slider"
+      }
     },
     "resetState": {
       "type": "boolean",
       "default": false,
-      "uniform": "resetState"
+      "uniform": "resetState",
+      "ui": {
+        "control": "button"
+      }
+    },
+    "stateSize": {
+      "type": "int",
+      "default": 256,
+      "uniform": "stateSize",
+      "ui": {
+        "control": false
+      }
     }
   },
   "passes": [
@@ -160,12 +209,10 @@
     "global_physarum_base_color": {
       "width": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "height": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "format": "rgba8"
@@ -181,5 +228,18 @@
   "outputRgba": "global_rgba",
   "paramAliases": {
     "fieldTex": "heightTex"
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "reads and writes shared particle state buffers and scatters points",
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader-writer",
+      "resources": {
+        "global_xyz": "read-write",
+        "global_vel": "read-write",
+        "global_rgba": "read-write"
+      }
+    }
+  ]
 }

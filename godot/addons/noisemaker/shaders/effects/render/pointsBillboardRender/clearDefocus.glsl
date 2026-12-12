@@ -4,9 +4,8 @@
 // from glsl/clearDefocus.glsl. Only runs for blendMode==0 (additive); skipped whenever
 // aperture is 0 or viewMode is flat.
 //
-// Layout effect: vec4 data[1] (uniformLayouts.clearDefocus): clearValue=data[0].x.
-layout(set = 0, binding = 0, std140) uniform Params { vec4 data[1]; };
-#define clearValue data[0].x
+// No-layout effect: params and engine globals are injected as #defines; int params via int().
+// clearValue is a pass-level uniform.
 
 layout(location = 0) out vec4 fragColor;
 

@@ -19,7 +19,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REFERENCE_URL = "https://github.com/noisefactorllc/noisemaker"
-CLAIM_RE = re.compile(r"Noisemaker (\d+\.\d+\.\d+)")
+# A release version, with an optional semver prerelease part such as -pre.22.
+# The prerelease part ends at the last identifier, so a sentence period after
+# the version is not part of it.
+VERSION = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+CLAIM_RE = re.compile(rf"Noisemaker ({VERSION})")
 
 
 def _pin():
@@ -41,7 +45,7 @@ def _releases_at(sha, ls_remote_output):
         parts = line.split("\t")
         if len(parts) != 2 or parts[0] != sha:
             continue
-        match = re.fullmatch(r"refs/tags/v(\d+\.\d+\.\d+)(\^\{\})?", parts[1])
+        match = re.fullmatch(rf"refs/tags/v({VERSION})(\^\{{\}})?", parts[1])
         if match:
             found.add(match.group(1))
     return found
@@ -98,6 +102,19 @@ class DocVersionClaimTests(unittest.TestCase):
         self.assertEqual(_releases_at(sha, output), {"1.0.10"})
         self.assertEqual(_releases_at("c" * 40, output), {"1.0.11"})
         self.assertEqual(_releases_at("d" * 40, output), set())
+
+    def test_prerelease_tags_and_claims_keep_their_prerelease_part(self):
+        sha = "e" * 40
+        output = "\n".join([
+            f"{'f' * 40}\trefs/tags/v2.0.0-pre.22",
+            f"{sha}\trefs/tags/v2.0.0-pre.22^{{}}",
+            f"{'a' * 40}\trefs/tags/v2.0.0-pre.21^{{}}",
+        ])
+        self.assertEqual(_releases_at(sha, output), {"2.0.0-pre.22"})
+        self.assertEqual(
+            CLAIM_RE.findall("synced to Noisemaker 2.0.0-pre.22. Noisemaker 1.5.46, Noisemaker 2.0.0"),
+            ["2.0.0-pre.22", "1.5.46", "2.0.0"],
+        )
 
     def test_doc_version_claims_name_the_parity_pin_release(self):
         release = _pin_release()

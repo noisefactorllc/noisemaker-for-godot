@@ -59,6 +59,8 @@ async function bootstrapReference () {
   // any effect ops are parsed/validated. mergeIntoEnums is ASYNC — await it.
   if (mergeIntoEnums && stdEnums) await mergeIntoEnums(stdEnums)
   if (registerStarterOps) registerStarterOps()
+  const { registerParamAliases } = await import(pathToFileURL(join(dirname(SRC_INDEX), 'lang', 'paramAliases.js')).href)
+  const { registerEffectAlias } = await import(pathToFileURL(join(dirname(SRC_INDEX), 'lang', 'effectAliases.js')).href)
 
   // Accumulated effect choices to register as resolvable enum members, so a bare
   // arg like `type: bSpline4x4` / `colorMode: hsv` / `stateSize: x2048` resolves
@@ -143,10 +145,13 @@ async function bootstrapReference () {
           min: spec.min,
           max: spec.max,
           uniform: spec.uniform,
-          choices: spec.choices
+          choices: spec.choices,
+          ...(spec.inheritsSeed && { inheritsSeed: true })
         }
       })
       if (registerOp) registerOp(`${namespace}.${func}`, { name: func, args })
+      if (instance.paramAliases) registerParamAliases(`${namespace}.${func}`, instance.paramAliases)
+      if (instance.hidden && instance.deprecatedBy) registerEffectAlias(`${namespace}.${func}`, instance.deprecatedBy)
 
       // Mark generators (no upstream-surface input) as STARTER ops (reference test
       // shaders/tests/test_canvas_apply_step_params.js); else `solid().write(o0)`
@@ -274,12 +279,14 @@ function normalizePass (pass, programs, defineMap) {
   if (pass.clear !== undefined) out.clear = pass.clear
   if (pass.conditions !== undefined) out.conditions = pass.conditions
   if (pass.storageTextures !== undefined) out.storageTextures = pass.storageTextures
+  if (pass.viewport !== undefined) out.viewport = pass.viewport
 
   // Metadata.
   out.effectKey = pass.effectKey ?? null
   out.nodeId = pass.nodeId ?? null
   if (pass.stepIndex !== undefined) out.stepIndex = pass.stepIndex
   if (pass.inheritsVolumeSize !== undefined) out.inheritsVolumeSize = pass.inheritsVolumeSize
+  if (pass.inheritsStateSize !== undefined) out.inheritsStateSize = pass.inheritsStateSize
   out.scopedParams = pass.scopedParams || null
 
   return out
@@ -307,14 +314,23 @@ export function normalizeGraph (graph, defineMap) {
     passes: (graph.passes || []).map(p => normalizePass(p, programs, defineMap)),
     allocations: mapToObject(graph.allocations),
     textures: mapToObject(graph.textures),
-    programs: normalizePrograms(programs)
+    programs: normalizePrograms(programs),
+    // The program camera (compileGraph stage 1c): {source, fields, bound}.
+    camera: graph.camera ?? null
   }
 }
 
-export async function exportGraph (dsl) {
+// `legacy` ({edition, pragma, defineMap, release}) compiles a program that declares the 1.x
+// shaders pragma inside that edition's isolated store, as the reference renderer does
+// (canvas.js withLegacyEdition), and records the port's bundled release for it.
+export async function exportGraph (dsl, legacy = null) {
   const { compileGraph, defineMap } = await bootstrapReference()
-  const graph = compileGraph(dsl)
-  return normalizeGraph(graph, defineMap)
+  if (!legacy) return normalizeGraph(compileGraph(dsl), defineMap)
+  const graph = legacy.pragma.withLegacyEdition(legacy.edition, () => compileGraph(dsl))
+  const normalized = normalizeGraph(graph, legacy.defineMap)
+  normalized.shaders = graph.shaders ?? null
+  normalized.legacyEdition = legacy.release
+  return normalized
 }
 
 // ---------------------------------------------------------------------------

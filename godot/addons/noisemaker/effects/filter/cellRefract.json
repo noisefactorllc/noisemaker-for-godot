@@ -1,6 +1,6 @@
 {
   "name": "CellRefract",
-  "namespace": "classicNoisedeck",
+  "namespace": "filter",
   "func": "cellRefract",
   "starter": false,
   "tags": [
@@ -14,14 +14,20 @@
       "default": 23,
       "uniform": "refractAmt",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "direction": {
       "type": "float",
       "default": 0,
       "uniform": "direction",
       "min": 0,
-      "max": 360
+      "max": 360,
+      "ui": {
+        "control": "slider"
+      }
     },
     "wrap": {
       "type": "int",
@@ -30,6 +36,9 @@
       "choices": {
         "mirror": 0,
         "repeat": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "speed": {
@@ -38,7 +47,10 @@
       "uniform": "speed",
       "min": 0,
       "max": 5,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "shape": {
       "type": "int",
@@ -51,6 +63,10 @@
         "octagon": 3,
         "square": 4,
         "triangle": 6
+      },
+      "ui": {
+        "category": "cells",
+        "control": "dropdown"
       }
     },
     "scale": {
@@ -58,35 +74,55 @@
       "default": 50,
       "uniform": "scale",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "cells",
+        "control": "slider"
+      }
     },
     "cellScale": {
       "type": "float",
       "default": 75,
       "uniform": "cellScale",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "cells",
+        "control": "slider"
+      }
     },
     "smooth": {
       "type": "float",
       "default": 0,
       "uniform": "cellSmooth",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "cells",
+        "control": "slider"
+      }
     },
     "variation": {
       "type": "float",
       "default": 0,
       "uniform": "variation",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "cells",
+        "control": "slider"
+      }
     },
     "seed": {
       "type": "int",
       "default": 1,
       "uniform": "seed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "cells",
+        "control": "slider"
+      }
     },
     "kernel": {
       "type": "int",
@@ -106,6 +142,25 @@
         "shadow": 6,
         "sharpen": 7,
         "sobel": 8
+      },
+      "displayOrder": [
+        "none",
+        "blur",
+        "derivatives",
+        "derivDivide",
+        "edge",
+        "emboss",
+        "litEdge",
+        "outline",
+        "pixels",
+        "posterize",
+        "shadow",
+        "sharpen",
+        "sobel"
+      ],
+      "ui": {
+        "category": "effect",
+        "control": "dropdown"
       }
     },
     "effectWidth": {
@@ -113,7 +168,11 @@
       "default": 0,
       "uniform": "effectWidth",
       "min": 0,
-      "max": 10
+      "max": 10,
+      "ui": {
+        "category": "effect",
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -128,5 +187,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "displaces input sampling by resolution-proportional UV refraction offsets",
+  "loopLevel": "exact"
 }

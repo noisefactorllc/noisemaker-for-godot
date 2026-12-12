@@ -69,16 +69,13 @@ def msl_reserved_declarations():
 # (noisemaker d0ed94ae, a00e96e4). Each of those effects' prng() must select
 # the fold per component with a boolean mix(), as the WGSL does with select().
 # classicNoisedeck/noise routes through the shared nm_core variant; classicNoisedeck/noise3d
-# defines its own n3_prng, which already selects the fold with a boolean mix().
+# defines its own n3_prng, which already selects the fold with a boolean mix(). synth/noise
+# draws from the integer prng_i32() and folds no sign. The reference retired
+# classicNoisedeck caustic, cellNoise, moodscape, shapes and splat from the 2.x catalog.
 SHADER_ROOT = ADDON / "shaders"
 
 PRNG_FOLD_SOURCES = (
-    "effects/classicNoisedeck/caustic/caustic.glsl",
-    "effects/classicNoisedeck/cellNoise/cellNoise.glsl",
-    "effects/classicNoisedeck/moodscape/moodscape.glsl",
     "include/nm_core.glsl",
-    "effects/classicNoisedeck/shapes/shapes.glsl",
-    "effects/classicNoisedeck/splat/splat.glsl",
     "effects/filter/corrupt/corrupt.glsl",
     "effects/filter/lensWarp/lensWarp.glsl",
     "effects/filter/warp/warp.glsl",
@@ -86,7 +83,6 @@ PRNG_FOLD_SOURCES = (
     "effects/synth/cell/cell.glsl",
     "effects/synth/gabor/gabor.glsl",
     "effects/synth/gradient/gradient.glsl",
-    "effects/synth/noise/noise.glsl",
     "effects/synth/perlin/perlin.glsl",
     "effects/synth/shape/shape.glsl",
 )
@@ -133,7 +129,7 @@ class ShaderCoverageTests(unittest.TestCase):
 
     def test_registered_effect_definitions_satisfy_specification(self):
         definitions = sorted(DEFINITIONS.glob("*/*.json"))
-        self.assertEqual(len(definitions), 210)
+        self.assertEqual(len(definitions), 203)
         for definition_path in definitions:
             defn = json.loads(definition_path.read_text(encoding="utf-8"))
             eff_name = f"{defn.get('namespace', '?')}.{defn.get('func', '?')}"
@@ -190,7 +186,7 @@ class ShaderCoverageTests(unittest.TestCase):
 
     def test_registered_effect_definitions_texture_and_pass_contract(self):
         definitions = sorted(DEFINITIONS.glob("*/*.json"))
-        self.assertEqual(len(definitions), 210)
+        self.assertEqual(len(definitions), 203)
         viewport_effects = set()
         viewport_pass_count = 0
         for definition_path in definitions:

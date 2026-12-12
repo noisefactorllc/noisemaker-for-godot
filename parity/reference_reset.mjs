@@ -70,6 +70,9 @@ export async function resetReferenceState (overlayTextureIds = []) {
       }
     }
   }
+  // Start the fixed-step simulation clock again, as a fresh pipeline does:
+  // the next render is a start and runs one step.
+  p.resetSimulation?.()
   p.frameIndex = 0
   p.lastTime = 0
   return { textureCount: clearedTextureCount, normalizedSurfaces }

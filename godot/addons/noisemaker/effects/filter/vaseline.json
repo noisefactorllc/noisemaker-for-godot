@@ -13,7 +13,10 @@
       "default": 0.5,
       "uniform": "alpha",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -31,5 +34,11 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "px": 48,
+    "renderScale": true
+  },
+  "loopLevel": "exact"
 }

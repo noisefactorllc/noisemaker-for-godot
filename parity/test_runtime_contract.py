@@ -112,6 +112,130 @@ class RuntimeContractTests(unittest.TestCase):
             if label.endswith("invert()"):
                 self.assertIn(target, graph["passes"][1]["inputs"].values(), label)
 
+    def test_simulation_clock_runs_the_reference_grid_steps(self):
+        # Expected values come from the reference SimulationClock at the pin.
+        result = self._run_godot_script(r"""
+            extends SceneTree
+            const SimulationClock = preload("res://addons/noisemaker/runtime/simulation_clock.gd")
+            func _init():
+                var sequences = {
+                    "constant": [0.25, 0.25, 0.25, 0.25],
+                    "advancing": [0.25, 0.25 + 1 / 600.0, 0.25 + 2 / 600.0],
+                    "wrap": [598 / 600.0, 599 / 600.0, 0.0, 1 / 600.0],
+                    "jumps": [0.25, 0.25 + 3 / 600.0, 0.5, 0.2, 0.2 + 1e-9, 0.9],
+                }
+                var out = {}
+                for name in sequences:
+                    var clock = SimulationClock.new()
+                    var rows = []
+                    for t in sequences[name]:
+                        var r = clock.advance(t, true)
+                        var times = []
+                        for g in r["steps"]:
+                            times.append(clock.step_time(g))
+                        rows.append([r["steps"], r["start"], r["discontinuity"], r["deltaTime"],
+                            times, clock.steps_since_start()])
+                    out[name] = rows
+                print("CLOCK_TEST:", JSON.stringify(out))
+                quit(0)
+        """)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("CLOCK_TEST:"))
+        actual = json.loads(line.removeprefix("CLOCK_TEST:"))
+        step = 1 / 600
+        expected = {
+            "constant": [([150], True, False, 0, 1)] + [([], False, False, 0, 1)] * 3,
+            "advancing": [([150], True, False, 0, 1), ([151], False, False, step, 2),
+                          ([152], False, False, step, 3)],
+            "wrap": [([598], True, False, 0, 1), ([599], False, False, step, 2),
+                     ([600], False, False, step, 3), ([601], False, False, step, 4)],
+            "jumps": [([150], True, False, 0, 1), ([151, 152, 153], False, False, 3 * step, 4),
+                      ([300], False, True, 0, 1), ([120], False, True, 0, 1),
+                      ([], False, False, 1e-9, 1), ([540], False, True, 0, 1)],
+        }
+        for name, rows in expected.items():
+            self.assertEqual(len(actual[name]), len(rows), name)
+            for row, (steps, start, discontinuity, delta, since) in zip(actual[name], rows):
+                self.assertEqual([int(g) for g in row[0]], steps, name)
+                self.assertEqual((row[1], row[2], int(row[5])), (start, discontinuity, since), name)
+                self.assertAlmostEqual(row[3], delta, places=12, msg=name)
+                self.assertEqual(len(row[4]), len(steps), name)
+                for time, g in zip(row[4], steps):
+                    self.assertAlmostEqual(time, (g % 600) / 600, places=12, msg=name)
+
+    def test_simulation_graphs_step_once_per_due_grid_step(self):
+        # Step passes and state keys are the reference analyzeSimulation()
+        # results for the same programs at the pin.
+        result = self._run_godot_script(r"""
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+            const EffectRegistry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Orchestrator = preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+            func _keys(d):
+                var keys = d.keys()
+                keys.sort()
+                return keys
+            func _init():
+                var registry = EffectRegistry.new()
+                registry.load_all()
+                var programs = {
+                    "motionBlur": "search synth, filter\nnoise(seed: 1, scaleX: 50, scaleY: 50).motionBlur().write(o0)\nrender(o0)\n",
+                    "reactionDiffusion": "search synth\nreactionDiffusion(seed: 1).write(o0)\nrender(o0)\n",
+                    "adjust": "search synth, filter\nnoise(seed: 1, scaleX: 50, scaleY: 50).adjust().write(o0)\nrender(o0)\n",
+                }
+                var out = {}
+                for name in programs:
+                    var graph = Orchestrator.new(registry).build_graph(programs[name])
+                    var backend = Backend.new()
+                    backend.screen = Vector2i(256, 256)
+                    var plan = backend.analyze_simulation(graph)
+                    var renders = {}
+                    for mode in ["constant", "advancing"]:
+                        backend._simulation_clock.reset()
+                        var rows = []
+                        for frame in 8:
+                            var t = 0.25 if mode == "constant" else 0.25 + frame / 600.0
+                            rows.append(backend.simulation_schedule(plan, graph["passes"].size(), t, frame))
+                        renders[mode] = rows
+                    out[name] = {"steps": _keys(plan["stepPasses"]), "state": _keys(plan["stateKeys"]),
+                        "simulation": backend.has_simulation(graph, plan),
+                        "passes": graph["passes"].size(), "renders": renders}
+                print("SIM_TEST:", JSON.stringify(out))
+                quit(0)
+        """)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        line = next(line for line in result.stdout.splitlines() if line.startswith("SIM_TEST:"))
+        actual = json.loads(line.removeprefix("SIM_TEST:"))
+        expected = {
+            "motionBlur": ([0, 1, 2], ["node_1__selfTex"]),
+            "reactionDiffusion": ([0], ["global:rd_state_chain_0"]),
+            "adjust": ([], []),
+        }
+        step = 1 / 600
+        for name, (steps, state) in expected.items():
+            case = actual[name]
+            self.assertEqual([int(i) for i in case["steps"]], steps, name)
+            self.assertEqual(case["state"], state, name)
+            self.assertEqual(case["simulation"], bool(steps), name)
+            if not steps:
+                continue
+            draws = [i for i in range(case["passes"]) if i not in steps]
+            for mode, rows in case["renders"].items():
+                for frame, schedule in enumerate(rows):
+                    stepped = mode == "advancing" or frame == 0
+                    expected_rows = []
+                    if stepped:
+                        expected_rows += [(i, 0.25 + frame * step if mode == "advancing" else 0.25, step, frame)
+                                          for i in steps]
+                    delta = step if mode == "advancing" and frame > 0 else 0
+                    time = 0.25 + frame * step if mode == "advancing" else 0.25
+                    expected_rows += [(i, time, delta, frame) for i in draws]
+                    self.assertEqual(len(schedule), len(expected_rows), (name, mode, frame))
+                    for row, (index, at, dt, fr) in zip(schedule, expected_rows):
+                        self.assertEqual((int(row[0]), int(row[3])), (index, fr), (name, mode, frame))
+                        self.assertAlmostEqual(row[1], at, places=12, msg=(name, mode, frame))
+                        self.assertAlmostEqual(row[2], dt, places=12, msg=(name, mode, frame))
+
     def test_normalized_frame_delta_handles_zero_and_loop_seams(self):
         result = self._run_godot_script('''
             extends SceneTree
@@ -799,6 +923,93 @@ class RuntimeContractTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("MAT3_LAYOUT_TEST: PASS", result.stdout, result.stdout + result.stderr)
+
+    # The reference's ViewContext.latch(width, height, tileRegion) then
+    # writeGlobals(globals, 'webgl2') for the default program camera, at the
+    # pinned reference commit. Matrices are column-major.
+    VIEW_GLOBALS_REFERENCE = {
+        "full": {
+            "viewMatrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1],
+            "projectionMatrix": [1.7320507764816284, 0, 0, 0, 0, 1.7320507764816284, 0, 0, 0, 0, -1.0002000331878662, -1, 0, 0, -0.20002000033855438, 0],
+            "inverseViewProjection": [0.5773502588272095, 0, 0, 0, 0, 0.5773502588272095, 0, 0, 0, 0, -24.99749183654785, -4.99949836730957, 0, 0, 24.002490997314453, 5.000498294830322],
+            "viewPosition": [0, 0, 5],
+            "viewNear": [0.1],
+            "viewFar": [1000],
+            "viewTanHalfFov": [0.5773502691896257],
+            "viewOrthoHeight": [2],
+        },
+        "wide": {
+            "viewMatrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1],
+            "projectionMatrix": [0.9742785692214966, 0, 0, 0, 0, 1.7320507764816284, 0, 0, 0, 0, -1.0002000331878662, -1, 0, 0, -0.20002000033855438, 0],
+            "inverseViewProjection": [1.0264004468917847, 0, 0, 0, 0, 0.5773502588272095, 0, 0, 0, 0, -24.99749183654785, -4.99949836730957, 0, 0, 24.002490997314453, 5.000498294830322],
+            "viewPosition": [0, 0, 5],
+            "viewNear": [0.1],
+            "viewFar": [1000],
+            "viewTanHalfFov": [0.5773502691896257],
+            "viewOrthoHeight": [2],
+        },
+        "tile": {
+            "viewMatrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1],
+            "projectionMatrix": [2.598076105117798, 0, 0, 0, 0, 5.196152210235596, 0, 0, 1, 0, -1.0002000331878662, -1, 0, 0, -0.20002000033855438, 0],
+            "inverseViewProjection": [0.38490018248558044, 0, 0, 0, 0, 0.19245009124279022, 0, 0, -2.7755575615628914e-16, 0, -24.99749183654785, -4.99949836730957, 0.38490018248558044, 0, 24.002490997314453, 5.000498294830322],
+            "viewPosition": [0, 0, 5],
+            "viewNear": [0.1],
+            "viewFar": [1000],
+            "viewTanHalfFov": [0.5773502691896257],
+            "viewOrthoHeight": [2],
+        },
+    }
+
+    def test_synthesized_layout_packs_reference_view_globals(self):
+        script = """
+            extends SceneTree
+
+            func _init() -> void:
+                var backend = load("res://addons/noisemaker/runtime/nm_backend.gd").new()
+                var cases: Dictionary = JSON.parse_string('__EXPECTED__')
+                var geometry := {
+                    "full": [Vector2i(1024, 1024), Vector2i.ZERO, Vector2.ZERO],
+                    "wide": [Vector2i(640, 360), Vector2i.ZERO, Vector2.ZERO],
+                    "tile": [Vector2i(512, 256), Vector2i(1024, 768), Vector2(512, 256)],
+                }
+                var layout: Dictionary = backend.call("_synth_layout", "test", "view", {})
+                var header: String = backend.call("_synth_header", layout)
+                var failures := []
+                if not header.contains("#define viewMatrix mat4(") or not header.contains("#define viewOrthoHeight data["):
+                    failures.append("header: " + header)
+                for case_name in geometry:
+                    backend.screen = geometry[case_name][0]
+                    backend.call("set_tile_context", geometry[case_name][1], geometry[case_name][2])
+                    var packed: PackedByteArray = backend.call("pack_with_layout", layout, {}, {})
+                    var values := packed.to_float32_array()
+                    var want: Dictionary = cases[case_name]
+                    for uniform in want:
+                        var spec: Dictionary = layout.get(uniform, {})
+                        if spec.is_empty():
+                            failures.append("%s: %s missing from the layout" % [case_name, uniform])
+                            continue
+                        var slot := int(spec["slot"])
+                        var offsets: Array = backend.call("_comp_offsets", str(spec["components"]))
+                        var expected_values: Array = want[uniform]
+                        for i in expected_values.size():
+                            var index := slot * 4 + (i if int(spec.get("columns", 1)) == 4 else int(offsets[i]))
+                            var expected_value := PackedFloat32Array([float(expected_values[i])])[0]
+                            # Within float32 precision: the host libm's tan() and JavaScript's
+                            # Math.tan() can differ by an ulp, which leaves about 1e-16 where the
+                            # reference rounds a tile frustum term to exactly 0.
+                            if absf(values[index] - expected_value) > 1e-6 * maxf(1.0, absf(expected_value)):
+                                failures.append("%s %s[%d]: %s != %s" % [case_name, uniform, i, values[index], expected_value])
+                if failures.is_empty():
+                    print("VIEW_GLOBALS_TEST: PASS")
+                    quit(0)
+                else:
+                    print("VIEW_GLOBALS_TEST: ", failures)
+                    quit(1)
+        """.replace("__EXPECTED__", json.dumps(self.VIEW_GLOBALS_REFERENCE))
+        result = self._run_godot_script(script)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("VIEW_GLOBALS_TEST: PASS", result.stdout, result.stdout + result.stderr)
 
     def test_lens_warp_packs_inherited_pipeline_speed_without_definition_drift(self):
         script = """

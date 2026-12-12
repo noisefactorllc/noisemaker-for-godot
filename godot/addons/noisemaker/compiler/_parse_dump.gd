@@ -15,7 +15,7 @@ static func _strip_internal_keys(val):
 				continue
 			# The reference stores the let's statement order non-enumerable
 			# (unparse-only); keep it out of the dumped AST the same way.
-			if k == "planIndex":
+			if k == "planIndex" or k == "varsBefore":
 				continue
 			if k == "position" and (val[k] is Dictionary and val[k].has("start") and val[k].has("end")):
 				continue

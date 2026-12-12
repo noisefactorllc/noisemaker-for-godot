@@ -15,6 +15,8 @@ const idx = await import(pathToFileURL(resolve(REF, 'shaders/src/index.js')).hre
 const { compileGraph, registerEffect, registerOp, registerStarterOps, mergeIntoEnums, stdEnums, sanitizeEnumName } = idx
 // normalizeGraph (reference-graph -> backend schema) is defined in this repo's export-graph.mjs.
 const { normalizeGraph } = await import(pathToFileURL(join(HERE, 'export-graph.mjs')).href)
+const { registerParamAliases } = await import(pathToFileURL(resolve(REF, 'shaders/src/lang/paramAliases.js')).href)
+const { registerEffectAlias } = await import(pathToFileURL(resolve(REF, 'shaders/src/lang/effectAliases.js')).href)
 
 if (mergeIntoEnums && stdEnums) await mergeIntoEnums(stdEnums)
 if (registerStarterOps) registerStarterOps()
@@ -53,9 +55,12 @@ for (const rel of rels) {
                 const s = sanitizeEnumName ? sanitizeEnumName(n) : n; if (s && s !== n) allChoices[namespace][func][key][s] = { type: 'Number', value: v }
             }
         }
-        return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices }
+        return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices, ...(spec.inheritsSeed && { inheritsSeed: true }) }
     })
     registerOp(`${namespace}.${func}`, { name: func, args })
+    // The reference renderer registers aliases with the op (canvas.js registerEffectWithRuntime).
+    if (inst.paramAliases) registerParamAliases(`${namespace}.${func}`, inst.paramAliases)
+    if (inst.hidden && inst.deprecatedBy) registerEffectAlias(`${namespace}.${func}`, inst.deprecatedBy)
     if (isStarterDef(inst)) registerStarterOps([`${namespace}.${func}`])
     const defs = {}
     for (const [key, spec] of Object.entries(inst.globals || {})) if (spec && spec.define) defs[key] = spec.define

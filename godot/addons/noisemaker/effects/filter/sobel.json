@@ -14,14 +14,20 @@
       "uniform": "amount",
       "min": 0.1,
       "max": 5,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "alpha": {
       "type": "float",
       "default": 1,
       "uniform": "alpha",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -36,5 +42,11 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "amount",
+    "renderScale": true
+  },
+  "loopLevel": "exact"
 }

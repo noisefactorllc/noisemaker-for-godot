@@ -42,6 +42,40 @@
         "Misc:": null,
         "rings": 400,
         "sine": 410
+      },
+      "displayOrder": [
+        "Shapes:",
+        "circle",
+        "triangle",
+        "diamond",
+        "square",
+        "pentagon",
+        "hexagon",
+        "heptagon",
+        "octagon",
+        "nonagon",
+        "decagon",
+        "hendecagon",
+        "dodecagon",
+        "Directional:",
+        "horizontalScan",
+        "verticalScan",
+        "Noise:",
+        "noiseConstant",
+        "noiseLinear",
+        "noiseHermite",
+        "noiseCatmullRom3x3",
+        "noiseCatmullRom4x4",
+        "noiseBSpline3x3",
+        "noiseBSpline4x4",
+        "noiseSimplex",
+        "noiseSine",
+        "Misc:",
+        "rings",
+        "sine"
+      ],
+      "ui": {
+        "control": "dropdown"
       }
     },
     "loopBOffset": {
@@ -78,6 +112,40 @@
         "Misc:": null,
         "rings": 400,
         "sine": 410
+      },
+      "displayOrder": [
+        "Shapes:",
+        "circle",
+        "triangle",
+        "diamond",
+        "square",
+        "pentagon",
+        "hexagon",
+        "heptagon",
+        "octagon",
+        "nonagon",
+        "decagon",
+        "hendecagon",
+        "dodecagon",
+        "Directional:",
+        "horizontalScan",
+        "verticalScan",
+        "Noise:",
+        "noiseConstant",
+        "noiseLinear",
+        "noiseHermite",
+        "noiseCatmullRom3x3",
+        "noiseCatmullRom4x4",
+        "noiseBSpline3x3",
+        "noiseBSpline4x4",
+        "noiseSimplex",
+        "noiseSine",
+        "Misc:",
+        "rings",
+        "sine"
+      ],
+      "ui": {
+        "control": "dropdown"
       }
     },
     "loopAScale": {
@@ -85,14 +153,20 @@
       "default": 1,
       "uniform": "loopAScale",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "loopBScale": {
       "type": "float",
       "default": 1,
       "uniform": "loopBScale",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "speedA": {
       "type": "int",
@@ -100,7 +174,10 @@
       "uniform": "speedA",
       "min": -100,
       "max": 100,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "speedB": {
       "type": "int",
@@ -108,19 +185,30 @@
       "uniform": "speedB",
       "min": -100,
       "max": 100,
-      "zero": 0
+      "zero": 0,
+      "ui": {
+        "control": "slider"
+      }
     },
     "seed": {
       "type": "int",
       "default": 1,
       "uniform": "seed",
       "min": 1,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "noise",
+        "control": "slider"
+      }
     },
     "wrap": {
       "type": "boolean",
       "default": true,
-      "uniform": "wrap"
+      "uniform": "wrap",
+      "ui": {
+        "category": "noise",
+        "control": "checkbox"
+      }
     }
   },
   "passes": [
@@ -175,5 +263,7 @@
       "slot": 3,
       "components": "zw"
     }
-  }
+  },
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

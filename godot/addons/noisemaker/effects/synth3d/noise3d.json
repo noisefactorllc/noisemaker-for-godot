@@ -18,6 +18,9 @@
         "x32": 32,
         "x64": 64,
         "x128": 128
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "scale": {
@@ -41,6 +44,9 @@
       "choices": {
         "mono": 0,
         "rgb": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "ridges": {
@@ -114,5 +120,7 @@
     }
   },
   "outputTex3d": "volumeCache",
-  "outputGeo": "geoBuffer"
+  "outputGeo": "geoBuffer",
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

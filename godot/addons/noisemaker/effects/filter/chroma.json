@@ -14,21 +14,30 @@
       "default": 0.33,
       "uniform": "targetHue",
       "min": 0,
-      "max": 1
+      "max": 1,
+      "ui": {
+        "control": "slider"
+      }
     },
     "range": {
       "type": "float",
       "default": 0.25,
       "uniform": "range",
       "min": 0,
-      "max": 0.5
+      "max": 0.5,
+      "ui": {
+        "control": "slider"
+      }
     },
     "feather": {
       "type": "float",
       "default": 0.05,
       "uniform": "feather",
       "min": 0,
-      "max": 0.25
+      "max": 0.25,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -43,5 +52,7 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "loopLevel": "exact"
 }

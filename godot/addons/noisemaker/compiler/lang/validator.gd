@@ -41,6 +41,7 @@ const Diagnostics := preload("res://addons/noisemaker/compiler/lang/diagnostics.
 const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
 const EnumPaths := preload("res://addons/noisemaker/compiler/lang/enum_paths.gd")
 const ShadersPragma := preload("res://addons/noisemaker/compiler/lang/shaders_pragma.gd")
+const Migration := preload("res://addons/noisemaker/compiler/lang/migration.gd")
 
 var reg                          # EffectRegistry
 var _diagnostics: Array
@@ -55,6 +56,25 @@ var _next_var: int               # index of the first not-yet-declared let
 var _pending_lets: Dictionary    # names of the lets that come after the current statement
 var _reads_before_let: Dictionary  # Ident positions that already have their read-before-let S003
 var _program_shaders = null        # shaders pragma metadata if present on AST
+# Element identity (reference validator.js): occurrence names are counted per effect name in
+# source order; key names come from the naming body (the authored _id: values, the ids already
+# claimed, and the other key names given so far).
+var _occurrence_counts: Dictionary
+var _naming_authored: Dictionary
+var _naming_claimed: Dictionary
+var _naming_given: Dictionary
+var _let_call_positions: Dictionary  # "line:col" of every call written in a let
+var _let_declarations: Dictionary    # "<keyScope>|<name>|<kind>" -> declarations in that scope
+var _reported_let_names: Dictionary
+var _let_names: Dictionary         # "<letScope>/<letKey>" -> the names the let gives its elements
+var _key_scope: Array               # if branches add "if_<n>/b<k>"
+var _if_count: int
+# The program camera (reference validator.js declareCameraStatement): the first camera statement,
+# with its let names resolved, and every camera declaration for the one-camera check.
+var _camera_statement = null
+var _camera_declarations: Array
+var _program_camera_statements: Array
+var _next_camera: int
 
 var _element_id_records: Array = []  # [{"args": Dictionary, "id": String, "at": Dictionary, "scope": String}]
 
@@ -74,6 +94,21 @@ func validate(ast: Dictionary) -> Dictionary:
 	_reads_before_let = {}
 	_element_id_records = []
 	_program_shaders = ast.get("shaders")
+	_occurrence_counts = {}
+	_naming_authored = {}
+	_authored_ids([ast.get("plans", []), ast.get("vars", [])], _naming_authored)
+	_naming_claimed = {}
+	_naming_given = {}
+	_let_call_positions = {}
+	_let_declarations = {}
+	_reported_let_names = {}
+	_let_names = {}
+	_key_scope = []
+	_if_count = 0
+	_camera_statement = null
+	_camera_declarations = []
+	_program_camera_statements = ast.get("cameraStatements", []) if ast.get("cameraStatements") is Array else []
+	_next_camera = 0
 	_enums_project = reg.enums.project()
 	_enums_std = reg.enums.std()
 
@@ -95,13 +130,25 @@ func validate(ast: Dictionary) -> Dictionary:
 	var statements: Array = (ast.get("plans", []) if ast.get("plans") is Array else [])
 	var index := 0
 	while index < statements.size():
+		_declare_cameras_before(index)
 		_declare_vars_before(index)
 		var compiled = _compile_stmt(statements[index])
 		if compiled != null:
 			plans.push_back(compiled)
 		index += 1
+	_declare_cameras_before(9223372036854775807)
 	_declare_vars_before(9223372036854775807)
+	# One camera per program: a second declaration is an error where it is written.
+	if _camera_declarations.size() > 1:
+		var first = _camera_declarations[0]
+		var first_loc = first.get("loc")
+		var where := ""
+		if first_loc is Dictionary:
+			where = " (line %s, column %s)" % [_js_value_string(first_loc.get("line")), _js_value_string(first_loc.get("col", first_loc.get("column")))]
+		for i in range(1, _camera_declarations.size()):
+			_push_diag("S001", _camera_declarations[i], "A program has one camera: this camera() is a second declaration; the first is earlier" + where)
 	_check_duplicate_element_ids(plans)
+	_drop_marks(plans)
 
 	var result := {
 		"plans": plans,
@@ -112,6 +159,12 @@ func validate(ast: Dictionary) -> Dictionary:
 	}
 	if _program_shaders != null:
 		result["shaders"] = _program_shaders
+	if ast.get("migration") is Dictionary:
+		result["migration"] = ast["migration"].get("value")
+	# Compile state for the program camera; the dumps strip it (the reference keeps it
+	# non-enumerable).
+	if _camera_statement != null:
+		result["cameraStatement"] = _camera_statement
 	if ast.has("trailingComments"):
 		result["trailingComments"] = ast["trailingComments"]
 	return result
@@ -167,6 +220,55 @@ func _extract_identifier_name(node):
 
 # Top-level lets are declared in statement order (see validate). `_pending_lets`
 # holds the names of the lets that come after the current statement.
+func _declare_var_count(count: int) -> void:
+	while _next_var < _top_level_vars.size() and _next_var < count:
+		_declare_var(_top_level_vars[_next_var])
+		_next_var += 1
+	_pending_lets = {}
+	for i in range(_next_var, _top_level_vars.size()):
+		_pending_lets[_top_level_vars[i]["name"]] = true
+
+# The program's camera statements, each declared in statement order: after the lets written
+# before it and before those written after it.
+func _declare_cameras_before(plan_index: int) -> void:
+	while _next_camera < _program_camera_statements.size() \
+			and int(_program_camera_statements[_next_camera].get("planIndex", 0)) <= plan_index:
+		var stmt: Dictionary = _program_camera_statements[_next_camera]
+		_next_camera += 1
+		_declare_var_count(int(stmt.get("varsBefore", 0)))
+		_declare_camera_statement(stmt)
+
+# A camera statement's let names resolve as an effect argument's do, array elements included.
+func _declare_camera_statement(stmt: Dictionary) -> void:
+	var call: Dictionary = stmt["chain"][0]
+	_report_reads_before_let(stmt.get("chain"))
+	var resolved = _substitute(_clone(call))
+	if resolved is Dictionary and resolved.get("kwargs") is Dictionary:
+		for key in resolved["kwargs"].keys():
+			var value = resolved["kwargs"][key]
+			if value is Dictionary and value.get("type") == "ArrayLiteral":
+				var copy: Dictionary = value.duplicate()
+				var elements: Array = []
+				for element in (value.get("elements", []) if value.get("elements") is Array else []):
+					elements.push_back(_substitute(element))
+				copy["elements"] = elements
+				resolved["kwargs"][key] = copy
+	_camera_declarations.push_back(call)
+	if _camera_statement == null:
+		_camera_statement = {
+			"call": resolved,
+			"planIndex": stmt.get("planIndex", 0),
+			"varsBefore": stmt.get("varsBefore", 0),
+		}
+
+static func _is_camera_statement(stmt) -> bool:
+	if not (stmt is Dictionary):
+		return false
+	var chain = stmt.get("chain")
+	return chain is Array and chain.size() == 1 and chain[0] is Dictionary \
+		and chain[0].get("type") == "Call" and chain[0].get("name") == "camera" \
+		and stmt.get("write") == null and stmt.get("write3d") == null
+
 func _declare_vars_before(plan_index: int) -> void:
 	while _next_var < _top_level_vars.size() and int(_top_level_vars[_next_var].get("planIndex", 0)) <= plan_index:
 		_declare_var(_top_level_vars[_next_var])
@@ -187,7 +289,8 @@ func _report_reads_before_let(node) -> void:
 		return
 	if node == null or not (node is Dictionary):
 		return
-	if node.get("type") == "Ident" and _pending_lets.has(node.get("name")) and not _symbols.has(node.get("name")):
+	if node.get("type") is String and node["type"] == "Ident" and _pending_lets.has(node.get("name")) \
+			and not _symbols.has(node.get("name")):
 		if not _reads_before_let.has(node.get("position")):
 			var position = node.get("position")
 			if position is Dictionary:
@@ -449,7 +552,12 @@ func _substitute(node, resolving: Array = []):
 	return node
 
 func _declare_var(v: Dictionary) -> void:
+	_record_let_calls(v.get("expr"))
 	var expr = _substitute(_clone(v.get("expr")), [v.get("name")])
+	if expr is Dictionary and (expr.get("type") == "Chain" or expr.get("type") == "Call") \
+			and not (expr.get("type") == "Call" and str(expr.get("name")) in ["vec2", "vec3", "vec4"]):
+		# The elements written in a let are counted here, once, and not where the let is used.
+		_mark_let_elements(expr, {"_letKey": _let_key_of(v, "effect"), "_letScope": "/".join(_key_scope), "_letBody": ""})
 	if expr is Dictionary and _is_starter_chain(expr):
 		var head = _first_chain_call(expr)
 		if head:
@@ -543,16 +651,25 @@ func _build_namespace_snapshot(call_namespace):
 func _compile_stmt(stmt):
 	if not (stmt is Dictionary):
 		return null
+	if _is_camera_statement(stmt):
+		# Statements inside a block or a branch reach here.
+		_push_diag("S001", stmt["chain"][0], "camera() is a program statement: write it in the program body, not inside a block")
+		return null
 	var t = stmt.get("type")
 	if t == "IfStmt":
+		_if_count += 1
+		var if_key := "if_%d" % _if_count
 		_report_reads_before_let(stmt.get("condition"))
 		var cond = _eval_condition(stmt.get("condition"))
-		var then_branch = _compile_block(stmt.get("then"))
+		var then_branch = _compile_branch(if_key, 0, stmt.get("then"))
 		var elif_list: Array = []
+		var branch := 0
 		for e in (stmt.get("elif", []) if stmt.get("elif") is Array else []):
+			branch += 1
 			_report_reads_before_let(e.get("condition"))
-			elif_list.push_back({"cond": _eval_condition(e.get("condition")), "then": _compile_block(e.get("then"))})
-		var else_branch = _compile_block(stmt.get("else"))
+			var e_cond = _eval_condition(e.get("condition"))
+			elif_list.push_back({"cond": e_cond, "then": _compile_branch(if_key, branch, e.get("then"))})
+		var else_branch = _compile_branch(if_key, branch + 1, stmt.get("else"))
 		return {"type": "Branch", "cond": cond, "then": then_branch, "elif": elif_list, "else": else_branch}
 	if t == "Break":
 		return {"type": "Break"}
@@ -565,6 +682,13 @@ func _compile_stmt(stmt):
 			node["value"] = _eval_expr(stmt["value"])
 		return node
 	return _compile_chain_statement(stmt)
+
+# One branch of an `if`, compiled under its key scope.
+func _compile_branch(if_key: String, k: int, body) -> Array:
+	_key_scope.push_back("%s/b%d" % [if_key, k])
+	var compiled := _compile_block(body)
+	_key_scope.pop_back()
+	return compiled
 
 func _compile_block(body) -> Array:
 	var result: Array = []
@@ -622,6 +746,271 @@ func _compile_chain_statement(stmt: Dictionary):
 		plan["leadingComments"] = stmt["leadingComments"]
 	return plan
 
+# ---------------------------------------------------------------- element identity
+# Reference validator.js: authoredIds, opNameOf, validDrawOrigin, occurrenceOf, nextOccurrence,
+# keyNameFor, recordLetCalls, markLetElements, markLetValue, nameLetElements, letKeyOf.
+
+func _authored_ids(node, ids: Dictionary) -> void:
+	if node is Array:
+		for item in node:
+			_authored_ids(item, ids)
+		return
+	if not (node is Dictionary):
+		return
+	if node.get("type") is String and node["type"] == "PartDecl":
+		return
+	var kw = node.get("kwargs")
+	for id_node in [node.get("_id"), kw.get("_id") if kw is Dictionary else null]:
+		if id_node is Dictionary and id_node.get("type") == "String" and id_node.get("value") is String \
+				and _is_valid_element_id(id_node["value"]):
+			ids[id_node["value"]] = true
+	for value in node.values():
+		_authored_ids(value, ids)
+
+func _op_name_of(call: Dictionary):
+	var candidates: Array = []
+	var ns = call.get("namespace")
+	if ns is Dictionary and ns.get("resolved"):
+		candidates.push_back("%s.%s" % [ns["resolved"], call.get("name")])
+	var search_order = ns.get("searchOrder") if ns is Dictionary else _program_search_order
+	if search_order is Array:
+		for n in search_order:
+			candidates.push_back("%s.%s" % [n, call.get("name")])
+	for candidate in candidates:
+		if reg.get_op(candidate) != null:
+			return candidate
+	return null
+
+# A migrated `_drawOp:` origin, when it is a literal string that names a recorded migration
+# origin for the op.
+func _valid_draw_origin(call: Dictionary, op):
+	var kw = call.get("kwargs")
+	var node = kw.get("_drawOp") if kw is Dictionary else null
+	if not (node is Dictionary) or node.get("type") != "String" or node.has("_varRef") or not (node.get("value") is String):
+		return null
+	var origin := _decode_json_string_literal_content(node["value"])
+	return origin if Migration.is_valid_draw_origin(origin, op) else null
+
+# The name an element's occurrence is counted under: its op's first name (honoring a validated
+# `_drawOp:` origin), or the name as written when no entry renames its op.
+func _occurrence_of(call: Dictionary) -> String:
+	var op = _op_name_of(call)
+	var origin = _valid_draw_origin(call, op) if op != null else null
+	var first = null
+	if origin != null:
+		first = Migration.draw_key_effect_name(origin)
+	elif op != null:
+		first = Migration.draw_key_effect_name(op)
+	if first != null and first != op:
+		return str(first).substr(str(first).rfind(".") + 1)
+	return str(call.get("name"))
+
+func _next_occurrence(effect_name: String) -> String:
+	var n := int(_occurrence_counts.get(effect_name, 0)) + 1
+	_occurrence_counts[effect_name] = n
+	return "%s_%d" % [effect_name, n]
+
+# An element's key name: its `_id:` if this is the first element of the body to claim it,
+# otherwise its occurrence name, with `'` added while that name is an authored id or already given.
+func _key_name_for(occurrence: String, id_node, at) -> String:
+	if id_node is Dictionary and id_node.get("type") == "String" and id_node.get("value") is String \
+			and _is_valid_element_id(id_node["value"]) and not _naming_claimed.has(id_node["value"]):
+		_naming_claimed[id_node["value"]] = true
+		return id_node["value"]
+	var name := occurrence
+	while _naming_authored.has(name) or _naming_given.has(name):
+		name += "'"
+	_naming_given[name] = true
+	if name != occurrence:
+		_push_diag("S014", at, "'%s' is another element's _id:, so this element draws as '%s'" % [occurrence, name])
+	return name
+
+func _source_position(loc) -> String:
+	if not (loc is Dictionary):
+		return ""
+	return "%s:%s" % [loc.get("line"), loc.get("col")]
+
+func _record_let_calls(node) -> void:
+	if node is Array:
+		for item in node:
+			_record_let_calls(item)
+		return
+	if not (node is Dictionary):
+		return
+	if node.get("type") is String and node["type"] == "Call" and node.get("loc") is Dictionary:
+		_let_call_positions[_source_position(node["loc"])] = true
+	for value in node.values():
+		_record_let_calls(value)
+
+func _let_key_of(v: Dictionary, kind: String) -> String:
+	var scope_key := "%s|%s|%s" % ["/".join(_key_scope), v.get("name"), kind]
+	var k := int(_let_declarations.get(scope_key, 0)) + 1
+	_let_declarations[scope_key] = k
+	return "let:%s" % [v.get("name")] if k == 1 else "let:%s#%d" % [v.get("name"), k]
+
+func _chain_calls(node) -> Array:
+	var calls: Array = []
+	if not (node is Dictionary):
+		return calls
+	var items: Array = node.get("chain", []) if node.get("type") == "Chain" else [node]
+	for c in items:
+		if c is Dictionary and c.get("type") == "Call" and c.get("name"):
+			calls.push_back(c)
+	return calls
+
+func _is_effect_value(value) -> bool:
+	if not (value is Dictionary) or (value.get("type") != "Chain" and value.get("type") != "Call"):
+		return false
+	if _call_to_surface(value) != null:
+		return false
+	var head = value
+	if value.get("type") == "Chain":
+		head = value["chain"][0] if value.get("chain") is Array and value["chain"].size() > 0 else null
+	return head is Dictionary and head.get("type") == "Call" and head.get("name")
+
+# The values of a call that the compiler builds as elements of their own: effects and chains
+# bound to the call's surface parameters (bound as _resolve_args binds them).
+func _effect_values_of(call: Dictionary) -> Array:
+	var values: Array = []
+	var op = _op_name_of(call)
+	if op == null:
+		return values
+	var spec = reg.get_op(op)
+	var spec_args: Array = spec.get("args", []) if spec is Dictionary and spec.get("args") is Array else []
+	var kw = (call["kwargs"] as Dictionary).duplicate() if call.get("kwargs") is Dictionary else null
+	if kw != null:
+		_resolve_param_aliases(op, kw)
+	var call_args = call.get("args", [])
+	for i in range(spec_args.size()):
+		var def = spec_args[i]
+		if not (def is Dictionary) or def.get("type") != "surface":
+			continue
+		var dname = def.get("name")
+		var node = kw[dname] if (kw != null and kw.has(dname)) else _arg(call_args, i)
+		if _is_effect_value(node):
+			values.push_back(node)
+	return values
+
+func _is_split_continuation_of(c: Dictionary, split_origins: Dictionary) -> bool:
+	var op = _op_name_of(c)
+	if op == null:
+		return false
+	var origin = _valid_draw_origin(c, op)
+	return origin != null and not Migration.is_merge_or_rename_origin(origin, op) \
+		and Migration.is_valid_split_origin(origin, op) and split_origins.has(origin)
+
+func _record_merge_origin(c: Dictionary, split_origins: Dictionary) -> void:
+	var op = _op_name_of(c)
+	if op == null:
+		return
+	var origin = _valid_draw_origin(c, op)
+	if origin != null and Migration.is_merge_or_rename_origin(origin, op):
+		split_origins[origin] = true
+
+# Count and mark the elements written in a let, in source order, on its substituted expression.
+# An element that already carries a mark comes from another let, where it was counted.
+func _mark_let_elements(node, marks: Dictionary) -> void:
+	var own: Array = []
+	var split_origins := {}
+	for c in _chain_calls(node):
+		if not c.has("_letKey"):
+			if _is_split_continuation_of(c, split_origins):
+				c.merge(marks, true)
+			else:
+				c.merge(marks, true)
+				c["_letOccurrence"] = _next_occurrence(_occurrence_of(c))
+				own.push_back(c)
+				_record_merge_origin(c, split_origins)
+		for value in _effect_values_of(c):
+			_mark_let_value(value)
+	_name_let_elements(own, marks)
+
+func _mark_let_value(node) -> void:
+	var split_origins := {}
+	for c in _chain_calls(node):
+		if c.get("_letCounted") != true and not c.has("_letKey"):
+			c["_letCounted"] = true
+			if not _is_split_continuation_of(c, split_origins):
+				_next_occurrence(_occurrence_of(c))
+				_record_merge_origin(c, split_origins)
+		for value in _effect_values_of(c):
+			_mark_let_value(value)
+
+# Name the elements of a let's chain: an `_id:` written in the let, unless an earlier element of
+# the let took it, else the element's occurrence name, with `'` added while that name is taken.
+func _name_let_elements(own: Array, marks: Dictionary) -> void:
+	var names := {}
+	for c in own:
+		var id_node = c.get("kwargs", {}).get("_id") if c.get("kwargs") is Dictionary else null
+		if id_node is Dictionary and id_node.get("type") == "String" and not id_node.has("_varRef") \
+				and id_node.get("value") is String and _is_valid_element_id(id_node["value"]) \
+				and not names.has(id_node["value"]):
+			c["_letName"] = id_node["value"]
+			names[id_node["value"]] = true
+	for c in own:
+		if c.has("_letName"):
+			continue
+		var name: String = c["_letOccurrence"]
+		while names.has(name):
+			name += "'"
+		if name != c["_letOccurrence"]:
+			_report_let_name(c, name, "'%s' is another element's _id: in this let, so this element draws as '%s'" % [c["_letOccurrence"], name])
+		c["_letName"] = name
+		names[name] = true
+	_let_names[_join_key([marks["_letScope"], marks["_letKey"]])] = names
+
+static func _join_key(segments: Array) -> String:
+	var kept: Array = []
+	for segment in segments:
+		if segment != null and str(segment) != "":
+			kept.push_back(str(segment))
+	return "/".join(kept)
+
+# The key name of an element of a let's chain where the let is used: the let's own name for it,
+# or an `_id:` written at the use, which claims the name (reference letKeyName).
+func _let_key_name(call: Dictionary, id_node, at) -> String:
+	var own := str(call.get("_letName", ""))
+	if not (id_node is Dictionary) or id_node.get("type") != "String" or id_node.has("_varRef") \
+			or not (id_node.get("value") is String) or not _is_valid_element_id(id_node["value"]) \
+			or id_node.has("_letIdOrigin"):
+		return own
+	if _naming_claimed.has(id_node["value"]):
+		return own
+	_naming_claimed[id_node["value"]] = true
+	var names: Dictionary = _let_names.get(_join_key([call.get("_letScope"), call.get("_letKey")]), {})
+	var name: String = id_node["value"]
+	while names.has(name):
+		name += "'"
+	if name != id_node["value"]:
+		_report_let_name(at, name, "'%s' is the let's own name for an element, so this element draws as '%s'" % [id_node["value"], name])
+	return name
+
+# S014 for a let's name, once for each place.
+func _report_let_name(at, name: String, message: String) -> void:
+	if at is Dictionary and at.get("loc") is Dictionary:
+		var report := "%s|%s" % [_source_position(at["loc"]), name]
+		if _reported_let_names.has(report):
+			return
+		_reported_let_names[report] = true
+	_push_diag("S014", at, message)
+
+const LET_MARKS := ["_letKey", "_letScope", "_letBody", "_letOccurrence", "_letName", "_letCounted"]
+
+# The let marks are compile state; the compiled plans carry none (reference dropMarks).
+func _drop_marks(node) -> void:
+	if node is Array:
+		for item in node:
+			_drop_marks(item)
+		return
+	if not (node is Dictionary):
+		return
+	# An argument named `type` holds a number or a node here; only a string names a node type.
+	if node.get("type") is String and node["type"] == "Call":
+		for mark in LET_MARKS:
+			node.erase(mark)
+	for value in node.values():
+		_drop_marks(value)
+
 func _keep_element_id(node, args: Dictionary) -> void:
 	if node is Dictionary and node.get("type") == "String" and not node.has("_varRef") \
 			and node.get("value") is String \
@@ -629,7 +1018,9 @@ func _keep_element_id(node, args: Dictionary) -> void:
 		args["_id"] = node["value"]
 
 # The chain flattener. Returns the final temp index (or null). Appends steps to `chain`.
-func _process_chain(calls, input, chain: Array, states: Array, write_name, allow_starterless: bool):
+func _process_chain(calls, input, chain: Array, states: Array, write_name, allow_starterless: bool, split_origins = null):
+	if split_origins == null:
+		split_origins = {}
 	var current = input
 	for original in (calls if calls is Array else []):
 		var ot = original.get("type") if original is Dictionary else null
@@ -733,7 +1124,7 @@ func _process_chain(calls, input, chain: Array, states: Array, write_name, allow
 				begin_step["leadingComments"] = original["leadingComments"]
 			chain.push_back(begin_step)
 			current = begin_idx
-			current = _process_chain(original.get("body"), current, chain, states, write_name, false)
+			current = _process_chain(original.get("body"), current, chain, states, write_name, false, split_origins)
 			var end_idx := _temp_index; _temp_index += 1
 			var end_step := {"op": "_subchain_end", "args": {"name": original.get("name"), "id": original.get("id")}, "from": current, "temp": end_idx, "builtin": true}
 			chain.push_back(end_step)
@@ -774,6 +1165,30 @@ func _process_chain(calls, input, chain: Array, states: Array, write_name, allow
 			chain.push_back(prev_step)
 			current = idx
 			continue
+		# The element's names. An element written in a let was counted at the let and records none.
+		var held_by_let: bool = original.get("heldByLet") == true or call.get("heldByLet") == true \
+			or _let_call_positions.has(_source_position(original.get("loc")))
+		var origin_op = _valid_draw_origin(call, op_name)
+		var is_merge_origin: bool = origin_op != null and Migration.is_merge_or_rename_origin(origin_op, op_name)
+		var is_split_step: bool = origin_op != null and not is_merge_origin and Migration.is_valid_split_origin(origin_op, op_name)
+		var split_parent = split_origins.get(origin_op) if is_split_step else null
+		var occurrence := ""
+		var key_name := ""
+		var kw_id = call["kwargs"].get("_id") if call.get("kwargs") is Dictionary else null
+		if split_parent is Dictionary:
+			occurrence = split_parent["occurrence"]
+			key_name = split_parent["keyName"]
+		else:
+			occurrence = str(call["_letOccurrence"]) if (held_by_let and call.has("_letOccurrence")) \
+				else (_occurrence_of(call) if held_by_let else _next_occurrence(_occurrence_of(call)))
+			if not held_by_let:
+				key_name = _key_name_for(occurrence, kw_id, original)
+			elif call.has("_letKey"):
+				key_name = _let_key_name(call, kw_id, original)
+			else:
+				key_name = occurrence
+			if is_merge_origin:
+				split_origins[origin_op] = {"occurrence": occurrence, "keyName": key_name}
 		var is_starter = _is_starter_op(op_name)
 		var starterless_root = current == null
 		var allow_passthrough_root = allow_starterless and SURFACE_PASSTHROUGH_CALLS.has(op_name)
@@ -793,6 +1208,9 @@ func _process_chain(calls, input, chain: Array, states: Array, write_name, allow
 
 		var idx := _temp_index; _temp_index += 1
 		var step := {"op": op_name, "args": args, "from": from_input, "temp": idx}
+		if not held_by_let:
+			step["occurrence"] = occurrence
+			step["keyName"] = key_name
 		if starter_has_input and not legacy_1x:
 			step["inlineStarter"] = true
 			if authored_inputs.size() > 0:
@@ -1290,7 +1708,7 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 				_push_diag("S016", node, detail)
 				return def.get("default")
 			if coerced["out_of_range"]:
-				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(coerced["rounded"]), str(coerced["value"])])
+				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), _js_value_string(coerced["rounded"]), _js_value_string(coerced["value"])])
 			var int_val = coerced["value"]
 			if node.has("_varRef"):
 				int_val = {"_varRef": node["_varRef"], "value": int_val}
@@ -1298,7 +1716,7 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 		var value = raw_val
 		var clamped = _clamp(value, def.get("min"), def.get("max"))
 		if clamped != value:
-			_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(value), str(clamped)])
+			_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), _js_value_string(value), _js_value_string(clamped)])
 		value = clamped
 		if node.has("_varRef"):
 			value = {"_varRef": node["_varRef"], "value": value}
@@ -1321,13 +1739,13 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 		if cur is float or cur is int:
 			var value = _clamp(cur, def.get("min"), def.get("max"))
 			if value != cur:
-				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(cur), str(value)])
+				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), _js_value_string(cur), _js_value_string(value)])
 			return value
 		if cur is bool:
 			var num = 1 if cur else 0
 			var value = _clamp(num, def.get("min"), def.get("max"))
 			if value != num:
-				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(num), str(value)])
+				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), _js_value_string(num), _js_value_string(value)])
 			return value
 		_push_diag("S001", node, "Cannot resolve enum value for '%s': '%s'" % [dname, (".".join(node["path"]) if node.get("path") is Array else (node.get("name") if node.get("name") else "unknown"))])
 		return def.get("default")

@@ -112,6 +112,12 @@ var _claimed_private_globals: Dictionary = {}
 var _element_keys: Dictionary = {}
 var _step_state_keys: Dictionary = {}
 var _cooperating_bindings: Array = []
+# The current effect step's record in _step_state_keys ({op, state, shared?}), its element's
+# state in _element_keys (or null), and its `_id:` identity (or null).
+var _cur_step_record = null
+var _cur_step_temp = null
+var _cur_element_state = null
+var _cur_identity = null
 var _cur_inline_bound_inputs: Dictionary = {}
 var _cur_step_volume_size_param: String = ""
 var _cur_owns_volume_size: bool = false
@@ -157,6 +163,30 @@ func _resolve_global_surface_ref(name: String) -> String:
 	return name
 
 # Resolve a dotted path against std enums only (reference expander resolveEnum).
+# Mirror of JavaScript Number.isFinite: a number that is neither NaN nor infinite.
+static func _is_finite_number(v) -> bool:
+	return (v is int) or (v is float and is_finite(v))
+
+# Mirror of expander.js vec3UniformRange: the per-component range of a vec3 parameter, for bound
+# components. A scalar min or max applies to all three components, an array of three gives one per
+# component. A parameter without a finite min and max for every component has no range (null).
+static func _vec3_uniform_range(gdef: Dictionary):
+	var lo = _vec3_range_components(gdef.get("min"))
+	var hi = _vec3_range_components(gdef.get("max"))
+	if lo == null or hi == null:
+		return null
+	return {"type": "vec3", "min": lo, "max": hi}
+
+static func _vec3_range_components(bound):
+	if _is_finite_number(bound):
+		return [bound, bound, bound]
+	if bound is Array and bound.size() == 3:
+		for c in bound:
+			if not _is_finite_number(c):
+				return null
+		return bound.duplicate()
+	return null
+
 func _resolve_enum(path: String):
 	var parts := path.split(".")
 	var node = _enums_std
@@ -346,33 +376,57 @@ func _scope_chain_tex(tex_name: String) -> String:
 			var pscope: String = str(_cur_particle_pipeline_id) if _cur_particle_pipeline_id != null else _private_global_scope(tex_name)
 			var ptex := "%s_%s" % [tex_name, pscope]
 			var is_owner: bool = str(decl.get("role", "")) == "owner" or _cur_creates_particles or _cur_particle_pipeline_id == null
+			_record_state(tex_name, ptex, is_owner)
 			if not is_owner and _cur_particle_owner is Dictionary:
-				_record_cooperating_binding(tex_name, decl, _cur_particle_owner, ptex)
+				_record_shared_binding(tex_name, decl, _cur_particle_owner, ptex)
 			return ptex
 		var ginfo = _chain_cooperating_groups.get(str(decl.get("group", "")))
 		var gscope: String = str(ginfo["scopeId"]) if (ginfo is Dictionary and ginfo.get("scopeId") != null) else _chain_scope_id
 		var gtex := "%s_%s" % [tex_name, gscope]
 		var is_gowner: bool = _GROUP_OWNER_ROLES.has(str(decl.get("role", "")))
-		if not is_gowner and ginfo is Dictionary and ginfo.get("ownerStep") != null:
-			_record_cooperating_binding(tex_name, decl, ginfo, gtex)
+		_record_state(tex_name, gtex, is_gowner)
+		if not is_gowner:
+			_record_shared_binding(tex_name, decl, ginfo if ginfo is Dictionary else {}, gtex)
 		return gtex
-	return "%s_%s" % [tex_name, _private_global_scope(tex_name)]
+	var private_tex := "%s_%s" % [tex_name, _private_global_scope(tex_name)]
+	_record_state(tex_name, private_tex, true)
+	return private_tex
 
-func _record_cooperating_binding(tex_name: String, decl: Dictionary, owner_info: Dictionary, virtual_tex_id: String) -> void:
-	for existing in _cooperating_bindings:
-		if existing.get("step") == _cur_node_id and existing.get("resource") == tex_name and existing.get("texture") == virtual_tex_id:
-			return
-	_cooperating_bindings.append({
-		"step": _cur_node_id,
+# Mirror of expander.js recordState: an element's own state names (own), and the names keyed by
+# its `_id:` state key.
+func _record_state(state_name: String, keyed: String, own: bool) -> void:
+	if not (_cur_step_record is Dictionary):
+		return
+	if own:
+		_cur_step_record["state"][state_name] = keyed
+	if _cur_element_state is Dictionary and _cur_state_key != null and keyed.contains(str(_cur_state_key)):
+		_cur_element_state[state_name] = keyed
+
+# Mirror of expander.js recordSharedBinding: the first reference of this step to a cooperating
+# group's shared resource, with the group's owner.
+func _record_shared_binding(tex_name: String, decl: Dictionary, owner_info: Dictionary, virtual_tex_id: String) -> void:
+	if not (_cur_step_record is Dictionary):
+		return
+	if not _cur_step_record.has("shared"):
+		_cur_step_record["shared"] = {}
+	if _cur_step_record["shared"].has(tex_name):
+		return
+	var entry := {
+		"step": _cur_step_temp,
 		"op": _cur_op_name,
+		"identity": _cur_identity,
 		"group": decl.get("group"),
 		"role": decl.get("role"),
 		"resource": tex_name,
-		"texture": virtual_tex_id,
+		"resourceRole": decl.get("resourceRole"),
 		"ownerStep": owner_info.get("ownerStep"),
 		"ownerOp": owner_info.get("ownerOp"),
+		"ownerIdentity": owner_info.get("ownerIdentity"),
 		"ownerKey": owner_info.get("ownerKey"),
-	})
+		"key": virtual_tex_id,
+	}
+	_cur_step_record["shared"][tex_name] = entry
+	_cooperating_bindings.append(entry)
 
 # Find globals deliberately shared by different effects in a chain (reference
 # expander.js collectGlobalTextureUsers): for each global_ texture a chain's effect
@@ -475,6 +529,10 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 	_element_keys = {}
 	_step_state_keys = {}
 	_cooperating_bindings = []
+	_cur_step_record = null
+	_cur_element_state = null
+	_cur_identity = null
+	_cur_step_temp = null
 
 	var plans: Array = compilation_result.get("plans", [])
 	for plan_index in range(plans.size()):
@@ -625,9 +683,16 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 			var ident = element_identity(step)
 			_cur_state_key = element_state_key(ident, str(effect_name)) if ident != null else null
 			_cur_state_id = str(_cur_state_key) if _cur_state_key != null else node_id
+			_cur_identity = ident
+			_cur_step_temp = step["temp"]
+			_cur_element_state = null
 			if _cur_state_key != null:
-				_element_keys[ident] = {"op": str(effect_name), "key": str(_cur_state_key)}
-				_step_state_keys[node_id] = str(_cur_state_key)
+				_element_keys[ident] = {"op": str(effect_name), "key": str(_cur_state_key), "state": {}}
+				_cur_element_state = _element_keys[ident]["state"]
+			# Each element's own state names, keyed or by position, for a host that moves an
+			# element's state as it names it (reference expander.js stateKeysOf()).
+			_cur_step_record = {"op": str(effect_name), "state": {}}
+			_step_state_keys[str(step["temp"])] = _cur_step_record
 			# Preserve legacy IDs for the first instance. Repeated private state gets a
 			# node suffix; cooperating effects retain the shared chain scope
 			# (reference expander.js instanceScopeId).
@@ -703,6 +768,7 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 				_cur_particle_owner = {
 					"ownerStep": step.get("temp"),
 					"ownerOp": str(effect_name),
+					"ownerIdentity": ident,
 					"ownerKey": _cur_state_key,
 				}
 				current_input_xyz = null
@@ -774,8 +840,13 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 					var should_scope_particle = is_particle and _cur_particle_pipeline_id != null
 					if tex_name.begins_with("global_"):
 						virtual_tex_id = _scope_chain_tex(tex_name)
+						if _legacy_1x:
+							_record_state(tex_name, virtual_tex_id,
+								_cur_creates_particles if should_scope_particle else _is_private_global(tex_name))
 					else:
+						# Node-local texture - add node prefix
 						virtual_tex_id = "%s_%s" % [_cur_state_id, tex_name]
+						_record_state(tex_name, virtual_tex_id, true)
 					var should_scope_chain = tex_name.begins_with("global_") and not is_particle
 					var has_param_ref = _dim_references_param(spec.get("width")) or _dim_references_param(spec.get("height"))
 					var resolved_spec = spec.duplicate(true) if spec is Dictionary else spec
@@ -793,12 +864,21 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 					var virtual_tex_id
 					if tex_name.begins_with("global_"):
 						virtual_tex_id = _scope_chain_tex(tex_name)
+						if _legacy_1x:
+							_record_state(tex_name, virtual_tex_id, _is_private_global(tex_name))
 					else:
 						virtual_tex_id = "%s_%s" % [_cur_state_id, tex_name]
+						_record_state(tex_name, virtual_tex_id, true)
 					var s = spec.duplicate(true) if spec is Dictionary else {}
 					s["is3D"] = true
 					_texture_specs[virtual_tex_id] = s
 
+			# Downstream particle effects inherit stateSize from the upstream emitter.
+			var inherits_upstream_state_size: bool = (
+				_cur_particle_pipeline_id != null
+				and not _cur_creates_particles
+				and pipeline_uniforms.get("stateSize") != null
+			)
 			# process globals -> pipeline_uniforms (defaults, not overwriting upstream)
 			var color_mode_controlled := {}
 			var step_color_mode_uniforms := {}
@@ -809,7 +889,10 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 						continue
 					if gdef.get("uniform") and gdef.get("default") != null:
 						var reset_own_vol: bool = (str(gdef["uniform"]) == "volumeSize" and is_inline_starter and _cur_owns_volume_size)
-						if reset_own_vol or pipeline_uniforms.get(gdef["uniform"]) == null:
+						# A particle emitter starting its own particle pipeline starts from its
+						# own default instead of inheriting a stale upstream size.
+						var reset_own_state: bool = str(gdef["uniform"]) == "stateSize" and _cur_creates_particles
+						if reset_own_vol or reset_own_state or pipeline_uniforms.get(gdef["uniform"]) == null:
 							var val = gdef["default"]
 							if gdef.get("type") == "member" and val is String:
 								var resolved = _resolve_enum(val)
@@ -818,9 +901,9 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 							pipeline_uniforms[gdef["uniform"]] = val
 					if gdef.get("type") == "surface" and gdef.get("colorModeUniform"):
 						var cm_u := str(gdef["colorModeUniform"])
+						# A forwarded particle flag stays per-step: it never enters the pipeline
+						# uniforms (reference expander.js isParticleForwardedFlag).
 						var is_pflag := _is_particle_forwarded_flag(gname, cm_u)
-						if is_pflag:
-							pipeline_uniforms[cm_u] = _cur_particle_field_active if cm_u == "fieldActive" else _cur_particle_diffuse_active
 						if _cur_inline_bound_inputs.has(gname):
 							step_color_mode_uniforms[cm_u] = 1
 							if not is_pflag:
@@ -875,6 +958,10 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 						continue
 					if uniform_name == "volumeSize" and current_input3d != null and not is_inline_starter and pipeline_uniforms.get("volumeSize") != null:
 						continue
+					# Downstream particle effects inherit stateSize from the upstream emitter
+					# rather than overwriting it with a hidden default.
+					if uniform_name == "stateSize" and inherits_upstream_state_size:
+						continue
 					var resolved_value
 					if arg is Dictionary and arg.has("value"):
 						resolved_value = arg["value"]
@@ -905,12 +992,9 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 				if pass_defines is Dictionary and not pass_defines.is_empty():
 					# Conditional passes select a per-variant program name without freezing an
 					# animated selector into a global define (mirrors reference expander.js).
-					# NOTE: unlike the reference, this port's `_programs` registry is never
-					# populated (no effect JSON carries a `shaders` key — see the "program
-					# collection" block above), so there is no base entry to clone here; the
-					# suffix only affects this string. The real defines value nm_backend.gd
-					# injects at runtime comes from `pass_def.defines` directly, forwarded
-					# below via the opt_key copy (see orchestrator.gd's _defines_for_pass).
+					# This port's `_programs` registry is never populated (no effect JSON
+					# carries a `shaders` key), so there is no base entry to clone here.
+					# orchestrator.gd's _defines_for_pass recovers the defines from this suffix.
 					var define_keys = pass_defines.keys()
 					define_keys.sort()
 					var pass_define_suffix := ""
@@ -920,7 +1004,7 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 				var pass_obj := {"id": pass_id, "program": program_name, "inputs": {}, "outputs": {}, "uniforms": {}}
 				# Optional pass fields: include only when the passDef provides them (the reference's
 				# object literal sets them to undefined otherwise, which JSON.stringify drops).
-				for opt_key in ["entryPoint", "drawMode", "drawBuffers", "count", "countUniform", "repeat", "blend", "workgroups", "storageBuffers", "storageTextures", "conditions", "defines", "name", "type", "clear", "viewport", "samplerTypes"]:
+				for opt_key in ["entryPoint", "drawMode", "drawBuffers", "count", "countUniform", "repeat", "blend", "workgroups", "storageBuffers", "storageTextures", "conditions", "name", "type", "clear", "viewport", "samplerTypes"]:
 					if pass_def is Dictionary and pass_def.has(opt_key) and pass_def[opt_key] != null:
 						var val = pass_def[opt_key]
 						pass_obj[opt_key] = val.duplicate(true) if (val is Dictionary or val is Array) else val
@@ -933,6 +1017,8 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 					pass_obj["stateId"] = str(_cur_state_key)
 				if current_input3d != null and not is_inline_starter and pipeline_uniforms.get("volumeSize") != null:
 					pass_obj["inheritsVolumeSize"] = true
+				if inherits_upstream_state_size:
+					pass_obj["inheritsStateSize"] = true
 
 				pass_obj["uniforms"] = pipeline_uniforms.duplicate(true)
 				for cm_k in step_color_mode_uniforms:
@@ -960,17 +1046,31 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 						var uniform_name = gdef.get("uniform") if gdef.get("uniform") else arg_name
 						if (gdef.get("type") == "float" or gdef.get("type") == "int") and not gdef.get("choices"):
 							pass_obj["uniformSpecs"][uniform_name] = {
+								"type": gdef["type"],
 								"min": gdef.get("min") if gdef.get("min") != null else 0,
 								"max": gdef.get("max") if gdef.get("max") != null else 100,
 							}
-						elif gdef.get("type") == "int" and gdef.get("choices") and conditional_uniforms.get(uniform_name):
-							# A conditional selector must use the same integer in every shader
-							# pass and in CPU-side pass selection.
-							var spec := {"type": "int"}
-							if gdef.get("min") != null and gdef.get("max") != null:
-								spec["min"] = gdef["min"]
-								spec["max"] = gdef["max"]
-							pass_obj["uniformSpecs"][uniform_name] = spec
+						elif gdef.get("type") == "int" and gdef.get("choices"):
+							var is_conditional: bool = conditional_uniforms.get(uniform_name) == true
+							if not _legacy_1x or is_conditional:
+								# Integer selectors must resolve to whole numbers in every shader
+								# pass and in CPU-side pass selection. Under 1.x editions, only
+								# selectors read by pass conditions carry a uniformSpec, matching
+								# 1.x behavior.
+								var spec := {"type": "int"}
+								if is_conditional:
+									spec["legacyRound"] = true
+								if _is_finite_number(gdef.get("min")) and _is_finite_number(gdef.get("max")):
+									spec["min"] = gdef["min"]
+									spec["max"] = gdef["max"]
+								pass_obj["uniformSpecs"][uniform_name] = spec
+						elif gdef.get("type") == "vec3":
+							# A bound vec3 component selects within its own component's range:
+							# a scalar bound applies to all three, an array gives one per
+							# component.
+							var range = _vec3_uniform_range(gdef)
+							if range != null:
+								pass_obj["uniformSpecs"][uniform_name] = range
 
 				# map uniforms from step.args
 				if step_args is Dictionary:
@@ -992,6 +1092,10 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 							if is_controlled:
 								continue
 						if uniform_name == "volumeSize" and current_input3d != null and not is_inline_starter and pipeline_uniforms.get("volumeSize") != null:
+							continue
+						# Downstream particle effects inherit stateSize from the upstream
+						# emitter rather than overwriting with local defaults.
+						if uniform_name == "stateSize" and inherits_upstream_state_size:
 							continue
 						var resolved_value
 						if arg is Dictionary and arg.has("value"):
@@ -1019,6 +1123,16 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 							if not (pass_obj.get("uniformAliases") is Dictionary):
 								pass_obj["uniformAliases"] = {}
 							pass_obj["uniformAliases"][uniform_name] = global_ref
+							# A renamed vec3 uniform keeps its parameter's component ranges,
+							# so its bound components scale as they do under the parameter's
+							# own name.
+							var alias_def = globals.get(global_ref) if globals is Dictionary else null
+							if alias_def is Dictionary:
+								var specs = pass_obj.get("uniformSpecs")
+								var alias_key = alias_def.get("uniform") if alias_def.get("uniform") else global_ref
+								if specs is Dictionary and specs.has(alias_key) \
+										and (alias_def.get("type") == "vec3" or (alias_def.get("type") == "int" and not specs.has(uniform_name))):
+									specs[uniform_name] = specs[alias_key]
 						if step_color_mode_uniforms.has(uniform_name):
 							pass_obj["uniforms"][uniform_name] = step_color_mode_uniforms[uniform_name]
 						elif step_color_mode_uniforms.has(global_ref):
@@ -1205,12 +1319,9 @@ func expand(compilation_result: Dictionary, options: Dictionary = {}) -> Diction
 		render_surface = null
 
 	var out := {"passes": _passes, "errors": _errors, "programs": _programs, "textureSpecs": _texture_specs, "renderSurface": render_surface, "mediaSteps": _media_steps}
-	if not _element_keys.is_empty():
-		out["elementKeys"] = _element_keys
-	if not _step_state_keys.is_empty():
-		out["stepStateKeys"] = _step_state_keys
-	if not _cooperating_bindings.is_empty():
-		out["cooperatingBindings"] = _cooperating_bindings
+	out["elementKeys"] = _element_keys
+	out["stepStateKeys"] = _step_state_keys
+	out["cooperatingBindings"] = _cooperating_bindings
 	return out
 
 # Follow volume handoffs after expansion so ordering and re-export do not change atlas
@@ -1278,28 +1389,35 @@ func _resolve_export(id, visited: Dictionary):
 func _scope_dim_spec(dim_spec, scope_suffix: String, scoped_param_map: Dictionary, tex_name: String = ""):
 	if dim_spec is Dictionary and dim_spec.has("param"):
 		var original_param = dim_spec["param"]
-		var inherit_flag: bool = dim_spec.get("inherit", false) == true
 		var is_private_tex: bool = not tex_name.begins_with("global_") or _is_private_global(tex_name)
 		var is_particle_scoped: bool = _is_particle_tex(tex_name) and _cur_particle_pipeline_id != null
+		# Downstream particle effects always inherit stateSize from the upstream emitter while
+		# keeping private textures (e.g. global_flow_base_color, global_life_data,
+		# global_zState, depthOrderA/B) under their own texture ownership.
 		var inherits_emitter_state_size: bool = (
 			original_param == "stateSize"
 			and _cur_particle_pipeline_id != null
 			and not _cur_creates_particles
-			and ((not tex_name.begins_with("global_")) if _legacy_1x else (inherit_flag or not tex_name.begins_with("global_") or tex_name == "global_life_data"))
 		)
 		var scoped_param: String
 		if original_param == "volumeSize":
 			scoped_param = _cur_step_volume_size_param if not _cur_step_volume_size_param.is_empty() else ("volumeSize_%s" % _chain_scope_id)
 		elif inherits_emitter_state_size:
 			scoped_param = "%s_%s" % [original_param, _cur_particle_pipeline_id]
-		elif _cur_state_key != null and is_private_tex and not inherit_flag and not is_particle_scoped:
+		elif _cur_state_key != null and is_private_tex and not is_particle_scoped:
 			scoped_param = "%s_%s" % [original_param, _cur_state_key]
 		else:
-			scoped_param = _chain_size_param("%s_%s" % [original_param, scope_suffix], inherit_flag, tex_name)
-		# An inherited dimension reads the scope's value and never writes this
-		# effect's own value over it, so it records no mapping (upstream skips
-		# dimSpec.inherit when tracking scoped params).
-		if not inherit_flag:
+			scoped_param = _chain_size_param("%s_%s" % [original_param, scope_suffix], tex_name)
+		var particle_scoped: bool = is_particle_scoped or inherits_emitter_state_size
+		var owns_this_param: bool
+		if original_param == "volumeSize":
+			owns_this_param = _cur_owns_volume_size
+		else:
+			owns_this_param = _cur_creates_particles if particle_scoped else is_private_tex
+		_record_state(str(original_param), scoped_param, owns_this_param)
+		# Downstream particle effects always inherit stateSize from the emitter and never
+		# write their own default over it, so they record no mapping.
+		if not inherits_emitter_state_size:
 			scoped_param_map[original_param] = scoped_param
 		var d = dim_spec.duplicate(true)
 		d["param"] = scoped_param
@@ -1312,7 +1430,8 @@ func _scope_dim_spec(dim_spec, scope_suffix: String, scoped_param_map: Dictionar
 		if _cur_state_key != null and is_private_tex and not is_particle_scoped:
 			scoped_param = "%s_%s" % [original_param, _cur_state_key]
 		else:
-			scoped_param = _chain_size_param("%s_%s" % [original_param, scope_suffix], false, tex_name)
+			scoped_param = _chain_size_param("%s_%s" % [original_param, scope_suffix], tex_name)
+		_record_state(str(original_param), scoped_param, _cur_creates_particles if is_particle_scoped else is_private_tex)
 		scoped_param_map[original_param] = scoped_param
 		var d = dim_spec.duplicate(true)
 		d["screenDivide"] = scoped_param
@@ -1368,11 +1487,11 @@ func _should_inherit_particle_surface(param_name: String, step: Dictionary, step
 		return not _is_explicit_surface_arg("diffuseTex", step, step_args, globals)
 	return false
 
-# Reference expander.js chainSizeParam: particle-scoped and inherited dimensions keep
-# the plain chain-scoped name; other dimensions of private state get a node-scoped
-# name once another node already claimed the chain-scoped one.
-func _chain_size_param(scoped_param: String, inherit, tex_name: String) -> String:
-	if (_is_particle_tex(tex_name) and _cur_particle_pipeline_id != null) or inherit == true:
+# Reference expander.js chainSizeParam: particle-scoped dimensions keep the plain
+# chain-scoped name; other dimensions of private state get a node-scoped name once
+# another node already claimed the chain-scoped one.
+func _chain_size_param(scoped_param: String, tex_name: String) -> String:
+	if _is_particle_tex(tex_name) and _cur_particle_pipeline_id != null:
 		return scoped_param
 	var is_private_tex: bool = not tex_name.begins_with("global_") or _is_private_global(tex_name)
 	return _claim_size_param(scoped_param, is_private_tex)
@@ -1414,7 +1533,10 @@ func _map_input(pass_obj: Dictionary, uniform_name, tex_ref, current_input, curr
 		else:
 			pass_obj["inputs"][uniform_name] = current_input if current_input != null else "global_inputTex"
 	elif effect_def.get("externalTexture") and tex_ref == effect_def.get("externalTexture"):
-		var tex_id := "%s_step_%s" % [tex_ref, step["temp"]]
+		# An element keyed by its `_id:` binds `<key>_<texRef>`, so a host's upload stays
+		# bound when other elements are edited.
+		var tex_id: String = ("%s_%s" % [_cur_state_key, tex_ref]) if _cur_state_key != null else ("%s_step_%s" % [tex_ref, step["temp"]])
+		_record_state(str(tex_ref), tex_id, true)
 		pass_obj["inputs"][uniform_name] = tex_id
 		if not _media_step_ids.has(tex_id):
 			_media_step_ids[tex_id] = true

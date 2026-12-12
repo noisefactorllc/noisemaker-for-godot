@@ -103,10 +103,13 @@ render(o0)
         source = 'search synth, filter, mixer\nnoise().write(o1)\nnoise().blendMode(tex: read(o1).invert()).write(o0)\nrender(o0)'
         result = self._dump("_validate_dump.gd", {"read-chain.dsl": source})["read-chain.dsl"]
         self.assertTrue(result["ok"], result)
-        errors = result["out"]["diagnostics"]
+        diagnostics = result["out"]["diagnostics"]
+        # blendMode's `tex` is a deprecated alias of `blendTex` (S007); the chain error names the
+        # canonical parameter and points at the value.
+        self.assertEqual([d["code"] for d in diagnostics], ["S007", "S001"], diagnostics)
+        errors = [d for d in diagnostics if d["severity"] == "error"]
         self.assertEqual(len(errors), 1, errors)
-        self.assertEqual(errors[0]["severity"], "error")
-        self.assertIn("tex", errors[0]["message"])
+        self.assertEqual(errors[0]["message"], "Chain for argument 'blendTex' in blendMode() may contain only effect calls")
         self.assertEqual(errors[0]["location"], {"line": 3, "column": 24})
 
     def test_selected_descriptors_survive_validation(self):
@@ -1162,14 +1165,16 @@ render(o0)
         self.assertEqual(call["args"][1]["value"], 5)
         self.assertEqual(call["args"][1].get("loc"), {"line": 2, "col": 17})
 
-    def test_excess_positionals_warn_without_rejecting_the_program(self):
+    def test_excess_positionals_are_an_error_that_keeps_the_bound_arguments(self):
+        # The reference reports S009 as an error: the program is refused, and the validator
+        # still reports the arguments it bound.
         source = 'search synth\nsolid(#804020, 0.5, 9).write(o0)\nrender(o0)\n'
         output = self._dump("_validate_dump.gd", {"excess.dsl": source})["excess.dsl"]
         self.assertTrue(output["ok"], output)
         diagnostics = output["out"]["diagnostics"]
         self.assertEqual(len(diagnostics), 1, diagnostics)
         self.assertEqual(diagnostics[0]["code"], "S009")
-        self.assertEqual(diagnostics[0]["severity"], "warning")
+        self.assertEqual(diagnostics[0]["severity"], "error")
         self.assertEqual(diagnostics[0]["location"], {"line": 2, "column": 21})
         self.assertEqual(output["out"]["plans"][0]["chain"][0]["args"]["alpha"], 0.5)
 

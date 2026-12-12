@@ -2,13 +2,9 @@
 // render/pointsBillboardRender — program "blend" (composite the billboard trail OVER the
 // chained input). Ported from glsl/blend.glsl. The deposit pass runs in one of two blend
 // modes (blendMode: additive=0 / alpha=1); the blend pass un-premultiplies accordingly.
-// Layout effect: vec4 data[1] (uniformLayouts.blend): resolution=data[0].xy,
-// inputIntensity=data[0].z, blendMode=data[0].w. Inputs: inputTex=1, trailTex=2.
+// No-layout effect: params and engine globals are injected as #defines; int params via int().
+// Inputs: inputTex=1, trailTex=2.
 // gl_FragCoord top-left — NO Y-flip.
-layout(set = 0, binding = 0, std140) uniform Params { vec4 data[1]; };
-#define resolution data[0].xy
-#define inputIntensity data[0].z
-#define blendMode int(data[0].w)
 layout(set = 0, binding = 1) uniform sampler2D inputTex;
 layout(set = 0, binding = 2) uniform sampler2D trailTex;
 layout(location = 0) out vec4 fragColor;
@@ -28,7 +24,7 @@ void main() {
 	vec3 outRGB;
 	float outAlpha;
 
-	if (blendMode == 1) {
+	if (int(blendMode) == 1) {
 		// Alpha mode: trail stores premultiplied values (rgb = actual_color * alpha).
 		// Use premultiplied OVER operator then convert to straight for output.
 		outAlpha = trailColor.a + scaledInput.a * (1.0 - trailColor.a);

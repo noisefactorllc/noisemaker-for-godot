@@ -17,6 +17,9 @@
       "choices": {
         "color": 0,
         "mono": 1
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "pattern": {
@@ -27,6 +30,9 @@
         "dot": 0,
         "line": 1,
         "circle": 2
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "frequency": {
@@ -34,49 +40,70 @@
       "default": 24,
       "uniform": "frequency",
       "min": 4,
-      "max": 128
+      "max": 128,
+      "ui": {
+        "control": "slider"
+      }
     },
     "cyanAngle": {
       "type": "float",
       "default": 108,
       "uniform": "cyanAngle",
       "min": -180,
-      "max": 180
+      "max": 180,
+      "ui": {
+        "control": "slider"
+      }
     },
     "magentaAngle": {
       "type": "float",
       "default": 162,
       "uniform": "magentaAngle",
       "min": -180,
-      "max": 180
+      "max": 180,
+      "ui": {
+        "control": "slider"
+      }
     },
     "yellowAngle": {
       "type": "float",
       "default": 90,
       "uniform": "yellowAngle",
       "min": -180,
-      "max": 180
+      "max": 180,
+      "ui": {
+        "control": "slider"
+      }
     },
     "blackAngle": {
       "type": "float",
       "default": 45,
       "uniform": "blackAngle",
       "min": -180,
-      "max": 180
+      "max": 180,
+      "ui": {
+        "control": "slider"
+      }
     },
     "monoAngle": {
       "type": "float",
       "default": 45,
       "uniform": "monoAngle",
       "min": -180,
-      "max": 180
+      "max": 180,
+      "ui": {
+        "control": "slider"
+      }
     },
     "sharpness": {
       "type": "float",
       "default": 80,
       "uniform": "sharpness",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "inkColor": {
       "type": "color",
@@ -85,7 +112,10 @@
         0.05,
         0.05
       ],
-      "uniform": "inkColor"
+      "uniform": "inkColor",
+      "ui": {
+        "control": "color"
+      }
     },
     "paperColor": {
       "type": "color",
@@ -94,7 +124,10 @@
         0.96,
         0.9
       ],
-      "uniform": "paperColor"
+      "uniform": "paperColor",
+      "ui": {
+        "control": "color"
+      }
     }
   },
   "passes": [
@@ -109,5 +142,12 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "frequency",
+    "scale": 0.75,
+    "add": 2
+  },
+  "loopLevel": "exact"
 }

@@ -11,17 +11,30 @@
     "heightTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "fieldActive"
+      "colorModeUniform": "fieldActive",
+      "unset": "chain",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "diffuseTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "diffuseActive"
+      "colorModeUniform": "diffuseActive",
+      "unset": "own",
+      "ui": {
+        "category": "input",
+        "control": "surface"
+      }
     },
     "stateSize": {
       "type": "int",
       "default": 256,
-      "uniform": "stateSize"
+      "uniform": "stateSize",
+      "ui": {
+        "control": false
+      }
     },
     "behavior": {
       "type": "int",
@@ -35,89 +48,63 @@
         "chaotic": 4,
         "randomMix": 5,
         "meandering": 10
+      },
+      "ui": {
+        "category": "agents",
+        "control": "dropdown"
       }
     },
     "stride": {
-      "type": "float",
+      "type": "int",
       "default": 10,
       "uniform": "stride",
       "min": 1,
-      "max": 1000
+      "max": 1000,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "strideDeviation": {
       "type": "float",
       "default": 0.05,
       "uniform": "strideDeviation",
       "min": 0,
-      "max": 0.5
+      "max": 0.5,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "kink": {
       "type": "float",
       "default": 1,
       "uniform": "kink",
       "min": 0,
-      "max": 10
+      "max": 10,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
+      }
     },
     "quantize": {
       "type": "boolean",
       "default": false,
-      "uniform": "quantize"
+      "uniform": "quantize",
+      "ui": {
+        "category": "agents",
+        "control": "checkbox"
+      }
     },
     "inputWeight": {
-      "type": "float",
+      "type": "int",
       "default": 100,
       "uniform": "inputWeight",
       "min": 0,
-      "max": 100
-    }
-  },
-  "uniformLayouts": {
-    "agent": {
-      "resolution": {
-        "slot": 0,
-        "components": "xy"
-      },
-      "time": {
-        "slot": 0,
-        "components": "z"
-      },
-      "stride": {
-        "slot": 0,
-        "components": "w"
-      },
-      "strideDeviation": {
-        "slot": 1,
-        "components": "x"
-      },
-      "kink": {
-        "slot": 1,
-        "components": "y"
-      },
-      "quantize": {
-        "slot": 1,
-        "components": "z"
-      },
-      "inputWeight": {
-        "slot": 1,
-        "components": "w"
-      },
-      "behavior": {
-        "slot": 2,
-        "components": "x"
-      },
-      "diffuseActive": {
-        "slot": 2,
-        "components": "z"
-      },
-      "fieldActive": {
-        "slot": 2,
-        "components": "y"
-      }
-    },
-    "passthrough": {
-      "resolution": {
-        "slot": 0,
-        "components": "xy"
+      "max": 100,
+      "ui": {
+        "category": "agents",
+        "control": "slider"
       }
     }
   },
@@ -167,12 +154,10 @@
     "global_flow_base_color": {
       "width": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "height": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "format": "rgba8"
@@ -183,5 +168,18 @@
   "outputRgba": "global_rgba",
   "paramAliases": {
     "fieldTex": "heightTex"
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "reads and writes shared particle state buffers",
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader-writer",
+      "resources": {
+        "global_xyz": "read-write",
+        "global_vel": "read-write",
+        "global_rgba": "read-write"
+      }
+    }
+  ]
 }

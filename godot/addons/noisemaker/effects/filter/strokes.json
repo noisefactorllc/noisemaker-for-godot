@@ -20,6 +20,9 @@
         "dark": 2,
         "sumiE": 3,
         "smudge": 4
+      },
+      "ui": {
+        "control": "dropdown"
       }
     },
     "length": {
@@ -27,28 +30,40 @@
       "default": 40,
       "uniform": "strokeLength",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "balance": {
       "type": "float",
       "default": 50,
       "uniform": "balance",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "intensity": {
       "type": "float",
       "default": 50,
       "uniform": "intensity",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     },
     "sharpness": {
       "type": "float",
       "default": 30,
       "uniform": "sharpness",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "control": "slider"
+      }
     }
   },
   "passes": [
@@ -88,5 +103,8 @@
       "height": "input",
       "format": "rgba8unorm"
     }
-  }
+  },
+  "tiling": "overlap",
+  "samplingRadius": 24,
+  "loopLevel": "exact"
 }

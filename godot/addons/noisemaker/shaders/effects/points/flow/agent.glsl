@@ -4,22 +4,11 @@
 // chained input luminance (OKLab L) at its position, turns by a behavior-dependent
 // rotation bias, and steps forward by a per-agent stride; positions wrap to [0,1].
 //
-// Layout effect: vec4 data[3] (effects/points/flow.json, uniformLayouts.agent):
-//   resolution=data[0].xy, time=data[0].z, stride=data[0].w, strideDeviation=data[1].x,
-//   kink=data[1].y, quantize=data[1].z, inputWeight=data[1].w, behavior=data[2].x.
-//   Inputs: inputTex=1, xyzTex=2, velTex=3, rgbaTex=4. gl_FragCoord top-left — NO Y-flip.
+// No-layout effect: params and engine globals are injected as #defines; bool params
+// arrive as floats, int params via int(). Inputs: inputTex=1, xyzTex=2, velTex=3,
+// rgbaTex=4, heightTex=5, diffuseTex=6, baseColorTex=7. gl_FragCoord top-left — NO Y-flip.
 // computeRotationBias param `time` renamed `t` so the `time` uniform #define keeps it intact.
-layout(set = 0, binding = 0, std140) uniform Params { vec4 data[3]; };
-#define resolution data[0].xy
-#define time data[0].z
-#define stride data[0].w
-#define strideDeviation data[1].x
-#define kink data[1].y
-#define quantize data[1].z
-#define inputWeight data[1].w
-#define fieldActive data[2].y
-#define diffuseActive data[2].z
-#define behavior data[2].x
+// The state grid size is `stateDims`: `stateSize` is the injected param.
 
 layout(set = 0, binding = 1) uniform sampler2D inputTex;  // Source texture for luminance-based flow
 layout(set = 0, binding = 2) uniform sampler2D xyzTex;    // [x, y, z, alive]
@@ -40,21 +29,15 @@ vec4 selectedDiffuse(vec2 uv) {
     return texelFetch(diffuseTex, pixel, 0);
 }
 
-// Color render/pointsEmit gives an agent spawned at pos.
-vec4 spawnColor(vec2 pos) {
-    ivec2 dims = textureSize(inputTex, 0);
-    vec4 sampled = texelFetch(inputTex, ivec2(pos * vec2(dims)), 0);
-    return sampled.a > 0.0 ? sampled : vec4(1.0);
-}
 
 // The agent's color without a diffuse map. baseColorTex keeps it (alpha > 0)
-// while a diffuse map is active and is cleared otherwise, so this is rgba
-// unless the agent still carries a diffuse color and has not respawned.
-vec4 baseColor(ivec2 coord, vec4 rgba, vec2 pos) {
+// while a diffuse map is active and is cleared otherwise. pointsEmit marks a
+// freshly spawned agent with xyz.w > 1.5 so respawns take the new birth color
+// without comparing rgba against inputTex.
+vec4 baseColor(ivec2 coord, vec4 rgba, float alive) {
+    if (alive > 1.5) return rgba;
     vec4 kept = texelFetch(baseColorTex, coord, 0);
-    if (kept.a == 0.0) return rgba;
-    vec4 spawnDelta = abs(round(rgba * 255.0) - round(clamp(spawnColor(pos), 0.0, 1.0) * 255.0));
-    return all(lessThanEqual(spawnDelta, vec4(1.0))) ? rgba : kept;
+    return kept.a == 0.0 ? rgba : kept;
 }
 
 vec4 keptBaseColor(vec4 base) {
@@ -133,13 +116,13 @@ float computeRotationBias(int behaviorMode, float baseHeading, float rotRand, fl
 
 void main() {
 	ivec2 coord = ivec2(gl_FragCoord.xy);
-	ivec2 stateSize = textureSize(xyzTex, 0);
+	ivec2 stateDims = textureSize(xyzTex, 0);
 
 	// Read input state from pipeline
 	vec4 xyz = texelFetch(xyzTex, coord, 0);
 	vec4 vel = texelFetch(velTex, coord, 0);
 	vec4 rgba = texelFetch(rgbaTex, coord, 0);
-	vec4 base = baseColor(coord, rgba, xyz.xy);
+	vec4 base = baseColor(coord, rgba, xyz.w);
 
 	// Extract components (positions in normalized coords [0,1])
 	float px = xyz.x;
@@ -175,8 +158,8 @@ void main() {
 	// Compute rotation bias based on behavior uniform
 	float baseHeading = hash(0u) * TAU;
 	int behaviorMode = int(behavior);
-	int totalAgents = stateSize.x * stateSize.y;
-	int agentIndex = coord.x + coord.y * stateSize.x;
+	int totalAgents = stateDims.x * stateDims.y;
+	int agentIndex = coord.x + coord.y * stateDims.x;
 	float rotationBias = computeRotationBias(behaviorMode, baseHeading, rotRand, time, agentIndex, totalAgents);
 
 	// Final angle based on input texture and kink
@@ -201,7 +184,7 @@ void main() {
 	newY = fract(newY);
 
 	// Output updated state - attrition is handled by pointsEmit
-	outXYZ = vec4(newX, newY, pz, 1.0);
+	outXYZ = vec4(newX, newY, pz, alive);
 	outVel = vec4(0.0, 0.0, rotRand, strideRand);
 	outRGBA = diffuseActive > 0.5 ? selectedDiffuse(outXYZ.xy) : base;
 	outBaseColor = keptBaseColor(base);
