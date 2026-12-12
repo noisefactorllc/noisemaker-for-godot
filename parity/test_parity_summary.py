@@ -504,7 +504,11 @@ exit 0
         self._executable("bin/npm", self.NPM_STUB)
 
     def _run_cache(self, git_mode, npm_fail="0"):
-        env = {**os.environ,
+        # The pin-clone block runs only when NM_REFERENCE_ROOT is unset, so the
+        # variable cannot reach the script from the caller's shell.
+        env = {key: value for key, value in os.environ.items()
+               if key != "NM_REFERENCE_ROOT"}
+        env = {**env,
                "PARITY_REFERENCE_CACHE": str(self.cache),
                "GODOT": str(self.root / "bin/godot"),
                "PYTHON": sys.executable,
