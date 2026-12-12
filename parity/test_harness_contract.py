@@ -138,6 +138,28 @@ class HarnessContractTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
+    def test_refusal_requires_validation_failure_and_matching_codes(self):
+        module = (REPO / "parity" / "legacy-route.mjs").as_uri()
+        script = """
+import assert from 'node:assert/strict'
+import { assertReferenceRefusal, refusalCases, routeProgram } from %s
+await assert.rejects(routeProgram('solid', '', ''), /refusal/)
+const refusal = refusalCases().solid.current
+const error = { code: 'ERR_COMPILATION_FAILED', diagnostics: [
+  { code: 'S002', severity: 'warning' }, { code: 'S009', severity: 'error' }] }
+assertReferenceRefusal('solid', refusal, error)
+for (const other of [null, { ...error, code: 'ERR_PARSE' },
+  { ...error, diagnostics: error.diagnostics.slice(1) },
+  { ...error, diagnostics: error.diagnostics.map(d => ({ ...d, severity: 'warning' })) },
+  { ...error, diagnostics: error.diagnostics.map(d => ({ ...d, severity: 'error' })) }]) {
+  assert.throws(() => assertReferenceRefusal('solid', refusal, other), /solid/)
+}
+assert.throws(() => assertReferenceRefusal('solid', { ...refusal, stage: 'parse' }, error), /solid/)
+""" % json.dumps(module)
+        result = subprocess.run(["node", "--input-type=module", "-e", script],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_legacy_reference_tree_takes_only_the_paths_its_revision_has(self):
         # A 1.x revision predates shaders/shared; its tree must still extract,
         # and a revision without the effects store must fail by name.
@@ -148,33 +170,65 @@ class HarnessContractTests(unittest.TestCase):
             (reference / "shaders" / "src" / "index.js").write_text("export {}\n")
             (reference / "shaders" / "effects" / "manifest.json").write_text("{}\n")
             (reference / "package.json").write_text('{"type":"module"}\n')
-            git = ["git", "-C", str(reference), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            git = ["git", "-C", str(reference)]
             subprocess.run(["git", "init", "-q", "-b", "main", str(reference)], check=True)
             subprocess.run(git + ["add", "-A"], check=True)
-            subprocess.run(git + ["commit", "-q", "-m", "legacy"], check=True)
-            legacy = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            legacy = subprocess.run(git + ["write-tree"], check=True, capture_output=True, text=True).stdout.strip()
             (reference / "shaders" / "effects" / "manifest.json").unlink()
             (reference / "shaders" / "shared").mkdir()
             (reference / "shaders" / "shared" / "hash.glsl").write_text("// shared\n")
             subprocess.run(git + ["add", "-A"], check=True)
-            subprocess.run(git + ["commit", "-q", "-m", "no effects"], check=True)
-            broken = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            broken = subprocess.run(git + ["write-tree"], check=True, capture_output=True, text=True).stdout.strip()
             module = (REPO / "parity" / "legacy-route.mjs").as_uri()
             script = f"""
 import assert from 'node:assert/strict'
-import {{ existsSync, readFileSync }} from 'node:fs'
+import {{ existsSync, readFileSync, rmSync, writeFileSync }} from 'node:fs'
 import {{ join }} from 'node:path'
-import {{ legacyReferenceRoot }} from {json.dumps(module)}
+import {{ extractLegacyTree, legacyReferenceRoot }} from {json.dumps(module)}
 delete process.env.NM_LEGACY_REFERENCE_ROOT
 const reference = {json.dumps(str(reference))}
-const root = legacyReferenceRoot(reference, {json.dumps(legacy)})
+const revision = {json.dumps(legacy)}
+const root = extractLegacyTree(reference, revision)
 assert.equal(readFileSync(join(root, '.complete'), 'utf8').trim(), {json.dumps(legacy)})
 assert.ok(existsSync(join(root, 'shaders', 'effects', 'manifest.json')))
 assert.ok(existsSync(join(root, 'shaders', 'src', 'index.js')))
 assert.ok(!existsSync(join(root, 'shaders', 'shared')))
-assert.throws(() => legacyReferenceRoot(reference, {json.dumps(broken)}), /shaders\\/effects/)
+const marker = join(root, '.complete')
+const manifest = join(root, 'shaders', 'effects', 'manifest.json')
+rmSync(manifest)
+process.env.NM_LEGACY_REFERENCE_ROOT = root
+assert.throws(() => legacyReferenceRoot(reference, revision), /Incomplete/)
+delete process.env.NM_LEGACY_REFERENCE_ROOT
+assert.ok(existsSync(join(extractLegacyTree(reference, revision), 'shaders', 'effects', 'manifest.json')))
+writeFileSync(marker, 'wrong revision')
+process.env.NM_LEGACY_REFERENCE_ROOT = root
+assert.throws(() => legacyReferenceRoot(reference, revision), /wrong revision/)
+delete process.env.NM_LEGACY_REFERENCE_ROOT
+assert.equal(readFileSync(join(extractLegacyTree(reference, revision), '.complete'), 'utf8').trim(), revision)
+rmSync(join(root, 'shaders'), {{ recursive: true }})
+rmSync(join(root, 'package.json'))
+const restored = extractLegacyTree(reference, revision)
+assert.ok(existsSync(join(restored, 'shaders', 'src', 'index.js')))
+assert.ok(existsSync(join(restored, 'package.json')))
+assert.throws(() => extractLegacyTree(reference, {json.dumps(broken)}), /shaders\\/effects/)
 assert.ok(!existsSync(join(reference + '.legacy-' + {json.dumps(broken)}, '.complete')))
 """
+            # Simultaneous requests for the same cold cache must observe a complete tree.
+            probe = f"""
+import {{ extractLegacyTree }} from {json.dumps(module)}
+import {{ readFileSync }} from 'node:fs'
+import {{ join }} from 'node:path'
+const root = extractLegacyTree({json.dumps(str(reference))}, {json.dumps(legacy)})
+console.log(readFileSync(join(root, 'shaders/effects/manifest.json'), 'utf8').trim())
+"""
+            processes = [subprocess.Popen(
+                ["node", "--input-type=module", "-e", probe],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            for process in processes:
+                stdout, stderr = process.communicate(timeout=15)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertEqual(stdout.strip(), "{}")
+            self.assertEqual(list(Path(tmp).glob("*.extract-*")), [])
             result = subprocess.run(
                 ["node", "--input-type=module", "-e", script],
                 capture_output=True,

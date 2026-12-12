@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Headless Godot tests: the port refuses each program in parity/refusal-cases.json as the reference does.
-
-A refusal case is a parity program that the reference refuses at the pinned revision. It is not a
-rendered case. The golden mint (parity/export-and-render.mjs) checks that the reference still refuses
-it at the listed stage with the listed codes; this test checks that the port does too.
-"""
+"""Check the current and legacy refusals using the edition selected by the compiler."""
 
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -19,11 +15,25 @@ GODOT = Path(os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/God
 CASES = json.loads((REPO / "parity" / "refusal-cases.json").read_text())
 
 
+def refusal_programs(names):
+    programs = {}
+    for name in names:
+        source = (REPO / "parity" / "programs" / f"{name}.dsl").read_text()
+        lines = source.splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if line.lstrip().startswith("search ")) + 1
+        for form in ("current", "legacy"):
+            directive = CASES[name][form]["directive"]
+            programs[f"{name}:{form}"] = "".join(lines[:start] + [directive + "\n"] + lines[start:])
+    return programs
+
+
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
 class RefusalCaseTests(unittest.TestCase):
     def test_port_refuses_each_listed_program_with_the_reference_codes(self):
-        self.assertTrue(CASES)
-        programs = {name: (REPO / "parity" / "programs" / f"{name}.dsl").read_text() for name in CASES}
+        self.check_port(refusal_programs(CASES))
+
+    def check_port(self, programs):
+        self.assertTrue(programs)
         script = textwrap.dedent("""
             extends SceneTree
 
@@ -39,14 +49,28 @@ class RefusalCaseTests(unittest.TestCase):
                 var programs: Dictionary = JSON.parse_string(%s)
                 var out := {}
                 for name in programs:
-                    var graph: Dictionary = Orchestrator.new(reg).build_graph(programs[name])
+                    var compiler := Orchestrator.new(reg)
+                    var graph: Dictionary = compiler.build_graph(programs[name])
                     var ast = Parser.new().parse_tokens(Lexer.lex(programs[name]))
+                    var active = reg
+                    # The bundled edition is resolved and cached by this build_graph call.
+                    var editions: Array = compiler._legacy_registry_cache.values()
+                    if editions.size() != (1 if name.ends_with(":legacy") else 0):
+                        push_error("Unexpected edition for " + name)
+                        quit(1)
+                        return
+                    if not editions.is_empty():
+                        active = editions[0]
                     var codes := {}
-                    for d in Validator.new(reg).validate(ast).get("diagnostics", []):
+                    var errors := {}
+                    for d in Validator.new(active).validate(ast).get("diagnostics", []):
                         codes[d["code"]] = true
+                        if d["severity"] == "error":
+                            errors[d["code"]] = true
                     out[name] = {
                         "stage": graph["compileError"]["stage"] if graph.has("compileError") else null,
                         "codes": codes.keys(),
+                        "errors": errors.keys(),
                     }
                 print("REFUSALS:", JSON.stringify(out))
                 quit(0)
@@ -65,11 +89,21 @@ class RefusalCaseTests(unittest.TestCase):
         line = next((l for l in result.stdout.splitlines() if l.startswith("REFUSALS:")), None)
         self.assertIsNotNone(line, output)
         got = json.loads(line[len("REFUSALS:"):])
-        for name, case in CASES.items():
-            with self.subTest(program=name):
-                self.assertEqual(got[name]["stage"], case["stage"], output)
-                self.assertEqual(sorted(got[name]["codes"]), sorted(case["codes"]), output)
+        self.assertEqual(set(got), set(programs), output)
+        for key in programs:
+            name, form = key.split(":")
+            expected = CASES[name][form]
+            self.assertEqual(got[key]["stage"], expected["stage"], output)
+            for field in ("codes", "errors"):
+                self.assertEqual(sorted(got[key][field]), sorted(expected[field]), output)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--check-reference"]:
+        programs = refusal_programs(sys.argv[2:])
+        subprocess.run(["node", str(REPO / "parity/refusal-parity.mjs")],
+                       input=json.dumps(programs), text=True, timeout=90, check=True)
+        RefusalCaseTests().check_port(programs)
+        print("Verified reference and Godot refusals:", ", ".join(programs))
+    else:
+        unittest.main()

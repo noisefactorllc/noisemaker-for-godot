@@ -390,23 +390,6 @@ async function main () {
   // ---- 0. Route the program to the reference at the pin (legacy-route.mjs) --
   const route = await routeProgram(programName, dsl, REFERENCE_ROOT)
   const { exportGraph } = await import(pathToFileURL(EXPORT_GRAPH).href)
-  if (route.kind === 'legacy-original') {
-    // A listed refusal: the reference must still refuse the program at the pin,
-    // at the listed stage with the listed codes.
-    const { migrate } = await import(pathToFileURL(join(REFERENCE_ROOT, 'shaders', 'src', 'lang', 'migration.js')).href)
-    let refused = null
-    try {
-      await exportGraph(migrate(dsl).source)
-    } catch (err) {
-      refused = err
-    }
-    const codes = [...new Set((refused?.diagnostics || []).map(d => d.code))].sort()
-    const expected = [...route.refusal.codes].sort()
-    if (!refused || JSON.stringify(codes) !== JSON.stringify(expected)) {
-      throw new Error(`${programName} is listed as a refusal with ${expected.join(', ')}, but the reference ` +
-        (refused ? `refuses it with ${codes.join(', ') || String(refused.message || refused)}` : 'compiles it'))
-    }
-  }
   let legacy = null
   let legacyRoot = null
   if (route.edition) {
@@ -420,7 +403,6 @@ async function main () {
     edition: route.edition,
     ...(legacy && { release: legacy.release }),
     ...(route.migration && { migration: route.migration }),
-    ...(route.refusal && { refusal: route.refusal }),
     source: routedDsl
   }, null, 2) + '\n')
   nout(`[parity] route ${route.kind}${route.edition ? ` (shaders ${route.edition})` : ''}\n`)

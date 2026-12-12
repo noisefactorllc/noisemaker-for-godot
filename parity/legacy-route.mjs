@@ -12,13 +12,10 @@
 //     reference renderer and compiler load the edition's effects from the
 //     legacy reference tree, and the port loads its bundled release for that
 //     line (godot/addons/noisemaker/legacy_shaders/manifest.json).
-//   - A program in parity/refusal-cases.json is one the reference refuses at
-//     the pin. The port must refuse it with the listed stage and codes, and its
-//     text with `shaders 1` added renders through the 1.x edition. The mint
-//     checks that the reference still refuses it, so the list cannot hide a
-//     program that compiles.
+//   - The parity gate checks both forms of every listed refusal on the
+//     reference and the port. A refusal has no image to mint.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -42,16 +39,30 @@ export function addShadersDirective (source) {
   return lines.join('\n')
 }
 
+// compileGraph reports validator diagnostics as ERR_COMPILATION_FAILED.
+// A parse error, a warning alone or a failure while exporting cannot stand in for it.
+export function assertReferenceRefusal (name, expected, error) {
+  const diagnostics = Array.isArray(error?.diagnostics) ? error.diagnostics : []
+  const validationFailed = error?.code === 'ERR_COMPILATION_FAILED' &&
+    diagnostics.some(d => d.severity === 'error')
+  const codes = [...new Set(diagnostics.map(d => d.code))].sort()
+  const errors = [...new Set(diagnostics.filter(d => d.severity === 'error').map(d => d.code))].sort()
+  if (expected.stage !== 'validate' || !validationFailed ||
+      diagnostics.some(d => !['warning', 'error'].includes(d.severity)) ||
+      JSON.stringify(errors) !== JSON.stringify([...expected.errors].sort()) ||
+      JSON.stringify(codes) !== JSON.stringify([...expected.codes].sort())) {
+    const observed = error ? (error.code || error.message || String(error)) : 'compiled successfully'
+    throw new Error('Expected ' + name + ' to fail ' + expected.stage + ' with ' + expected.codes.join(', ') +
+      ', observed ' + observed + ' [' + codes.join(', ') + ']')
+  }
+}
+
 export async function routeProgram (name, source, referenceRoot) {
+  if (Object.hasOwn(refusalCases(), name)) throw new Error('Run the refusal checks for ' + name + ' through scripts/parity-summary')
   const lang = (file) => import(pathToFileURL(join(referenceRoot, 'shaders', 'src', file)).href)
   const [{ migrate }, { extractShadersPragma }] = await Promise.all([
     lang('lang/migration.js'), lang('runtime/shaders-pragma.js')
   ])
-  const refusal = refusalCases()[name] ?? null
-  if (refusal) {
-    const routed = addShadersDirective(source)
-    return { kind: 'legacy-original', source: routed, edition: extractShadersPragma(routed), refusal }
-  }
   const migration = migrate(source)
   const edition = extractShadersPragma(migration.source)
   return {
@@ -86,6 +97,25 @@ export function legacyRelease (version) {
 const LEGACY_TREE_PATHS = ['shaders/src', 'shaders/effects', 'shaders/shared', 'share', 'package.json']
 const LEGACY_TREE_REQUIRED = ['shaders/src', 'shaders/effects', 'package.json']
 
+function referenceGit (root) {
+  return (args, opts = {}) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 30000, ...opts })
+}
+
+function hasLegacyFiles (root) {
+  return ['shaders/src/index.js', 'shaders/effects/manifest.json', 'package.json'].every(path =>
+    statSync(join(root, path), { throwIfNoEntry: false })?.isFile())
+}
+
+function completeTree (root, revision) {
+  const marker = join(root, '.complete')
+  try {
+    return readFileSync(marker, 'utf8').trim() === revision && hasLegacyFiles(root)
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
 export function legacyReferenceRoot (referenceRoot, revision) {
   const given = process.env.NM_LEGACY_REFERENCE_ROOT
   if (given) {
@@ -94,30 +124,67 @@ export function legacyReferenceRoot (referenceRoot, revision) {
     if (head !== null && head !== revision) {
       throw new Error(`NM_LEGACY_REFERENCE_ROOT is at ${head}, not the bundled release's revision ${revision}`)
     }
+    if (!hasLegacyFiles(root)) throw new Error('Incomplete NM_LEGACY_REFERENCE_ROOT: ' + root)
     return root
   }
   const root = `${resolve(referenceRoot)}.legacy-${revision}`
-  if (existsSync(join(root, '.complete'))) return root
-  const git = (args, opts = {}) => spawnSync('git', ['-C', referenceRoot, ...args], { encoding: 'utf8', timeout: 30000, ...opts })
+  if (completeTree(root, revision)) return root
+  const git = referenceGit(referenceRoot)
   if (git(['cat-file', '-e', `${revision}^{commit}`]).status !== 0) {
     const fetched = git(['fetch', '-q', '--depth', '1', 'origin', revision])
     if (fetched.status !== 0) throw new Error(`Cannot fetch the legacy reference revision ${revision}: ${fetched.stderr}`)
   }
+  return extractLegacyTree(referenceRoot, revision)
+}
+
+// Each mint extracts into a private sibling. Serialize only the final check and
+// rename so concurrent mints cannot displace a tree another mint just published.
+export function extractLegacyTree (referenceRoot, revision) {
+  const root = resolve(referenceRoot) + '.legacy-' + revision
+  if (completeTree(root, revision)) return root
+  const git = referenceGit(referenceRoot)
   // Take the reference paths the revision has: a 1.x revision predates shaders/shared.
   const listed = git(['ls-tree', '--name-only', revision, '--', ...LEGACY_TREE_PATHS])
   if (listed.status !== 0) throw new Error(`Cannot list the legacy reference tree at ${revision}: ${listed.stderr}`)
   const paths = listed.stdout.split('\n').filter(Boolean)
   const absent = LEGACY_TREE_REQUIRED.filter(path => !paths.includes(path))
   if (absent.length) throw new Error(`The legacy reference revision ${revision} has no ${absent.join(', ')}`)
-  mkdirSync(root, { recursive: true })
-  const tarball = join(root, '.legacy-tree.tar')
-  const archive = git(['archive', '--output', tarball, revision, '--', ...paths], { timeout: 60000 })
-  if (archive.status !== 0) throw new Error(`Cannot archive the legacy reference tree at ${revision}: ${archive.stderr}`)
-  const extract = spawnSync('tar', ['-x', '-f', tarball, '-C', root], { encoding: 'utf8', timeout: 60000 })
-  rmSync(tarball, { force: true })
-  if (extract.status !== 0) throw new Error(`Cannot extract the legacy reference tree at ${revision}: ${extract.stderr}`)
-  writeFileSync(join(root, '.complete'), `${revision}\n`)
-  return root
+  const stage = mkdtempSync(root + '.extract-')
+  try {
+    const tarball = join(stage, 'tree.tar')
+    const tree = join(stage, 'tree')
+    mkdirSync(tree)
+    const archive = git(['archive', '--output', tarball, revision, '--', ...paths], { timeout: 60000 })
+    if (archive.status !== 0) throw new Error('Cannot archive the legacy reference: ' + archive.stderr)
+    const extract = spawnSync('tar', ['-x', '-f', tarball, '-C', tree], { encoding: 'utf8', timeout: 60000 })
+    if (extract.status !== 0) throw new Error('Cannot extract the legacy reference: ' + extract.stderr)
+    if (!hasLegacyFiles(tree)) throw new Error('Incomplete legacy reference at ' + revision)
+    writeFileSync(join(tree, '.complete'), revision + '\n')
+    const lock = root + '.publish'
+    const deadline = Date.now() + 5000
+    const wait = new Int32Array(new SharedArrayBuffer(4))
+    for (;;) {
+      try {
+        mkdirSync(lock)
+        break
+      } catch (error) {
+        if (error.code !== 'EEXIST' || Date.now() >= deadline) throw error
+        if (completeTree(root, revision)) return root
+        Atomics.wait(wait, 0, 0, 25)
+      }
+    }
+    try {
+      if (completeTree(root, revision)) return root
+      // Preserve an invalid earlier tree outside the new cache and its cleanup.
+      if (existsSync(root)) renameSync(root, root + '.incomplete-' + stage.slice(-6))
+      renameSync(tree, root)
+      return root
+    } finally {
+      rmdirSync(lock)
+    }
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
 }
 
 function readRevision (root) {

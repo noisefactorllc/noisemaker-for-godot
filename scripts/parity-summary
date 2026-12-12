@@ -10,8 +10,8 @@
 #
 # Case selection:
 #   - With case-id arguments, only those cases are expected and counted.
-#   - Without arguments, every program in parity/ledger.json is expected, except
-#     the refusal cases in parity/refusal-cases.json.
+#   - Without arguments, check the entire ledger. Verify listed refusals
+#     against both compilers before rendering the selected pixel cases.
 #
 # Buckets (each case lands in exactly one):
 #   exact   — candidate PNG byte-identical to the golden, comparator exit 0.
@@ -416,12 +416,9 @@ if [ -z "$GODOT_BIN" ]; then
 fi
 PY="${PYTHON:-python3}"
 
-# Build the expected case list.
-if [ "$#" -gt 0 ]; then
-  CASES=("$@")
-else
-  CASES=()
-  while IFS= read -r line; do CASES+=("$line"); done < <("$PY" - "$ROOT/parity/ledger.json" "$ROOT/parity/refusal-cases.json" <<'PYEOF'
+# Build the expected case list. Keep refusals in shard selection.
+CASES=()
+while IFS= read -r line; do CASES+=("$line"); done < <("$PY" - "$ROOT/parity/ledger.json" "$ROOT/parity/refusal-cases.json" "$@" <<'PYEOF'
 import json, sys
 # LF line ends on every host: a Windows Python would print CRLF into the case names.
 sys.stdout.reconfigure(newline="\n")
@@ -433,39 +430,30 @@ except Exception as e:
 if not isinstance(ledger, list) or not ledger:
     sys.stderr.write(f"parity-summary: manifest {sys.argv[1]} is empty or not a list\n")
     raise SystemExit(3)
-# A program the reference refuses at the pin is a refusal case, not a rendered
-# case (parity/refusal-cases.json, parity/test_refusal_cases.py).
-refusals = {}
-if len(sys.argv) > 2:
-    try:
-        refusals = json.load(open(sys.argv[2]))
-    except Exception as e:
-        sys.stderr.write(f"parity-summary: unreadable refusal list {sys.argv[2]}: {e}\n")
-        raise SystemExit(3)
-n = 0
-for e in ledger:
-    name = e.get("program") if isinstance(e, dict) else None
-    if name and name not in refusals:
-        print(name); n += 1
-if n == 0:
-    sys.stderr.write(f"parity-summary: manifest {sys.argv[1]} has no program entries\n")
-    raise SystemExit(3)
+try:
+    refusals = json.load(open(sys.argv[2]))
+except Exception as e:
+    raise SystemExit(f"parity-summary: unreadable refusal list: {e}")
+programs = [e["program"] for e in ledger if isinstance(e, dict) and e.get("program")]
+if not programs:
+    raise SystemExit("parity-summary: no ledger programs")
+if not isinstance(refusals, dict) or set(refusals).difference(programs):
+    raise SystemExit("parity-summary: every refusal must name a ledger program")
+selected = sys.argv[3:] or programs
+if any(not isinstance(name, str) or not name or ":" in name or "\n" in name for name in selected):
+    raise SystemExit("parity-summary: invalid program name")
+for name in selected:
+    print("refusal:" + name if name in refusals else name)
 PYEOF
 )
-  # A failed or empty process substitution must not pass vacuously with
-  # expected:0 — bash `while read < <(cmd)` cannot carry cmd's status, so
-  # require at least one case after the loop.
-  [ "${#CASES[@]}" -gt 0 ] || {
-    echo 'PARITY-SUMMARY {"expected":0,"executed":0,"exact":0,"strict":0,"near":0,"defer":0,"skip":0,"fail":0,"missing":0}'
-    exit 2
-  }
-fi
+ZEROS='PARITY-SUMMARY {"expected":0,"executed":0,"exact":0,"strict":0,"near":0,"defer":0,"skip":0,"fail":0,"missing":0}'
+# The process substitution above cannot carry the extractor's exit status.
+[ "${#CASES[@]}" -gt 0 ] || { echo "$ZEROS"; exit 2; }
 # The supervisor splits long required runs into bounded shard invocations
 # (see .nm-test-shards): with the shard variables set, this invocation
 # renders only its own slice of the expected cases, and together the shards
 # cover every case. Without them the whole manifest runs exactly as before.
 if [ -n "${NM_SHARD_COUNT:-}" ] && [ -n "${NM_SHARD_INDEX:-}" ]; then
-  ZEROS='PARITY-SUMMARY {"expected":0,"executed":0,"exact":0,"strict":0,"near":0,"defer":0,"skip":0,"fail":0,"missing":0}'
   case "${NM_SHARD_COUNT}${NM_SHARD_INDEX}" in
     *[!0-9]*) echo "$ZEROS"; exit 2 ;;
   esac
@@ -483,6 +471,25 @@ if [ -n "${NM_SHARD_COUNT:-}" ] && [ -n "${NM_SHARD_INDEX:-}" ]; then
   fi
   CASES=("${SHARD_CASES[@]}")
 fi
+REFUSALS=()
+PIXELS=()
+for name in "${CASES[@]}"; do
+  case "$name" in
+    refusal:*) REFUSALS+=("${name#refusal:}") ;;
+    *) PIXELS+=("$name") ;;
+  esac
+done
+if [ "${#REFUSALS[@]}" -gt 0 ]; then
+  if ! GODOT="$GODOT_BIN" bound_ms 160000 "$PY" "$ROOT/parity/test_refusal_cases.py" --check-reference "${REFUSALS[@]}" >&2; then
+    echo "$ZEROS"
+    exit 1
+  fi
+  if [ "${#PIXELS[@]}" -eq 0 ]; then
+    echo "$ZEROS"
+    exit 0
+  fi
+fi
+CASES=("${PIXELS[@]}")
 EXPECTED=${#CASES[@]}
 
 classify () { # $1 = case; $2/$3 = published tolerance/SSIM

@@ -31,9 +31,9 @@ def _repo_file(rel):
 class ParitySummaryManifestTests(unittest.TestCase):
     """The ledger-extraction heredoc must fail loudly on a broken manifest."""
 
-    def _run_extract(self, manifest_obj, text=None, refusals=None):
+    def _run_extract(self, manifest_obj, text=None, refusals=None, names=()):
         src = SCRIPT.read_text()
-        i = src.index("mapfile") if "mapfile" in src else src.index('while IFS= read -r line')
+        i = src.index('# Build the expected case list.')
         seg = src[i:].split("<<'PYEOF'\n", 1)[1]
         heredoc = seg.split("\nPYEOF\n", 1)[0]
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
@@ -42,12 +42,10 @@ class ParitySummaryManifestTests(unittest.TestCase):
             else:
                 json.dump(manifest_obj, f)
             path = f.name
-        args = [path]
-        if refusals is not None:
-            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-                json.dump(refusals, f)
-                args.append(f.name)
-        r = subprocess.run([sys.executable, "-c", heredoc, *args],
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(refusals or {}, f)
+            args = [path, f.name]
+        r = subprocess.run([sys.executable, "-c", heredoc, *args, *names],
                            capture_output=True, text=True)
         for a in args:
             os.unlink(a)
@@ -67,11 +65,21 @@ class ParitySummaryManifestTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout.split(), ["a", "b"])
 
-    def test_refusal_cases_are_not_rendered_cases(self):
-        ledger = [{"program": "a"}, {"program": "solid"}, {"program": "b"}]
-        r = self._run_extract(ledger, refusals={"solid": {"stage": "validate", "codes": ["S009"]}})
-        self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stdout.split(), ["a", "b"])
+    def test_refusal_checks_are_selected_for_the_default_and_named_runs(self):
+        ledger = json.loads((ROOT / "parity/ledger.json").read_text())
+        refusals = json.loads((ROOT / "parity/refusal-cases.json").read_text())
+        cases = [entry["program"] for entry in ledger]
+        for names in ([], ["solid"], ["solid", "spiral"], ["spiral"]):
+            with self.subTest(names=names):
+                result = self._run_extract(ledger, refusals=refusals, names=names)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [
+                    "refusal:" + name if name in refusals else name for name in names or cases])
+
+    def test_unknown_refusal_fails_before_selection(self):
+        result = self._run_extract([{"program": "a"}], refusals={"absent": {}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
 
     def test_unreadable_manifest_exits_nonzero_with_no_output(self):
         r = self._run_extract(None, text="{not json")
@@ -195,6 +203,8 @@ class ParitySummaryFreshArtifactTests(unittest.TestCase):
         for directory in ("scripts", "parity/programs", "parity/out", "bin"):
             (self.root / directory).mkdir(parents=True)
         shutil.copy2(SCRIPT, self.root / "scripts/parity-summary")
+        for manifest in ("ledger.json", "refusal-cases.json"):
+            shutil.copy2(ROOT / "parity" / manifest, self.root / "parity" / manifest)
         shutil.copy2(ROOT / "parity/sweep.sh", self.root / "parity/sweep.sh")
         (self.root / "parity/programs/a.dsl").write_text("noise(seed: 1).write(o0)\n")
         node = shutil.which("node")
@@ -284,6 +294,16 @@ echo "=== SAMPLES: $name $((run/every))/$((run/every)) pass ==="
                "PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}
         return subprocess.run([str(self.root / "scripts/parity-summary"), case],
                               capture_output=True, text=True, env=env)
+
+    def test_named_refusal_runs_both_checks_and_propagates_failure_without_minting(self):
+        checker = self.root / "parity/test_refusal_cases.py"
+        for code in (0, 1):
+            checker.write_text("import sys\nassert sys.argv[1:] == ['--check-reference', 'solid']\n"
+                               f"raise SystemExit({code})\n")
+            result = self._run(case="solid")
+            self.assertEqual(result.returncode == 0, code == 0, result.stdout + result.stderr)
+            self.assertIn('"expected":0', result.stdout)
+            self.assertFalse((self.root / "parity/out/solid.graph.json").exists())
 
     def test_existing_spiral_policy_accepts_rotated_boundary_ties(self):
         (self.root / "parity/programs/spiralRotated.dsl").write_text(

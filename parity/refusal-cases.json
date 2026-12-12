@@ -1,3 +1,6 @@
 {
-  "solid": { "stage": "validate", "codes": ["S002", "S009"] }
+  "solid": {
+    "current": { "directive": "migration 9", "stage": "validate", "codes": ["S002", "S009"], "errors": ["S009"] },
+    "legacy": { "directive": "shaders 1", "stage": "validate", "codes": ["S002", "S009"], "errors": ["S009"] }
+  }
 }
