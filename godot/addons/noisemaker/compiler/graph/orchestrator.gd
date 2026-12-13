@@ -122,6 +122,8 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 		"renderSurface": expanded["renderSurface"],
 		"camera": camera,
 	}
+	if validated.has("seed"):
+		graph["seed"] = validated["seed"]
 	if validated.has("shaders"):
 		graph["shaders"] = validated["shaders"]
 	var normalized := _normalize_graph(graph, active_reg)
@@ -258,6 +260,8 @@ func _normalize_graph(graph: Dictionary, active_reg = null) -> Dictionary:
 		"programs": _normalize_programs(programs),
 		"camera": graph.get("camera"),
 	}
+	if graph.has("seed"):
+		normalized["seed"] = graph["seed"]
 	if graph.has("shaders"):
 		normalized["shaders"] = graph["shaders"]
 	return normalized

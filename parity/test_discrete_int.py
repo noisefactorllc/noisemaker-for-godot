@@ -154,6 +154,285 @@ class DiscreteIntTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("DISCRETE_INT_UBO: PASS", res.stdout)
 
+    def test_validate_clamped_result_and_negative_zero_preservation(self):
+        script = """
+            extends SceneTree
+
+            const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
+            const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Validator := preload("res://addons/noisemaker/compiler/lang/validator.gd")
+            const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+
+            static func is_neg_zero(v) -> bool:
+                return typeof(v) == TYPE_FLOAT and v == 0.0 and (1.0 / v) == -INF
+
+            func _init() -> void:
+                # validate_clamped_result=true checks |clamped| < 2^24 after clamping
+                var neg_clamped := DiscreteInt.coerce_discrete_int(-DiscreteInt.DISCRETE_INT_LIMIT, -10, null, true)
+                if not neg_clamped["ok"] or neg_clamped["value"] != -10 or not neg_clamped["out_of_range"]:
+                    print("FAIL neg clamped ", neg_clamped)
+                    quit(1); return
+                var huge_clamped := DiscreteInt.coerce_discrete_int(1e30, -10, 10, true)
+                if not huge_clamped["ok"] or huge_clamped["value"] != 10:
+                    print("FAIL huge clamped ", huge_clamped)
+                    quit(1); return
+                var unbounded := DiscreteInt.coerce_discrete_int(DiscreteInt.DISCRETE_INT_LIMIT, null, null, true)
+                if unbounded["ok"]:
+                    print("FAIL unbounded 2^24 accepted ", unbounded)
+                    quit(1); return
+                var inf_res := DiscreteInt.coerce_discrete_int(INF, null, 10, true)
+                if inf_res["ok"] or inf_res["reason"] != "non-finite":
+                    print("FAIL INF accepted ", inf_res)
+                    quit(1); return
+                if DiscreteInt.is_valid_discrete_int_bound(1e30):
+                    print("FAIL huge bound accepted")
+                    quit(1); return
+
+                # Negative zero survives parser, validator _clone, and let substitution on floats
+                var reg := EffectRegistry.new()
+                reg.load_all()
+                var v := Validator.new(reg)
+                var cloned = v._clone({"a": -0.0, "b": [-0.0]})
+                if not is_neg_zero(cloned["a"]) or not is_neg_zero(cloned["b"][0]):
+                    print("FAIL _clone lost -0.0")
+                    quit(1); return
+                var ast := Parser.new().parse_tokens(Lexer.lex(
+                    "search synth, filter\\nlet x = -0\\nsolid().grade(exposure: x).write(o0)\\nrender(o0)"))
+                var res := v.validate(ast)
+                var exp_arg = res["plans"][0]["chain"][1]["args"].get("exposure")
+                var exp_val = exp_arg.get("value") if exp_arg is Dictionary else exp_arg
+                if not is_neg_zero(exp_val):
+                    print("FAIL validator lost -0.0 on float param: ", exp_arg)
+                    quit(1); return
+
+                # Integer params still canonicalize -0.0 to +0
+                var int_ast := Parser.new().parse_tokens(Lexer.lex(
+                    "search synth\\nlet z = -0\\nnoise(speed: z).write(o0)\\nrender(o0)"))
+                var int_res := Validator.new(reg).validate(int_ast)
+                var spd_arg = int_res["plans"][0]["chain"][0]["args"].get("speed")
+                var spd_val = spd_arg.get("value") if spd_arg is Dictionary else spd_arg
+                if typeof(spd_val) != TYPE_INT or spd_val != 0:
+                    print("FAIL int param did not canonicalize -0: ", spd_arg)
+                    quit(1); return
+
+                print("CLAMPED_AND_NEG_ZERO: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("CLAMPED_AND_NEG_ZERO: PASS", res.stdout)
+
+    def test_runtime_integer_functions_seed_directive_and_short_circuit(self):
+        script = """
+            extends SceneTree
+
+            const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
+            const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Orchestrator := preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+            const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const FuncExpr := preload("res://addons/noisemaker/runtime/func_expr.gd")
+            const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
+
+            func _init() -> void:
+                # FuncExpr short-circuit & JS semantics
+                var r1 := FuncExpr.evaluate("1 || missing_var", {"frame": 3})
+                if not r1["ok"] or float(r1["value"]) != 1.0:
+                    print("FAIL || short-circuit ", r1)
+                    quit(1); return
+                var r2 := FuncExpr.evaluate("0 && missing_var", {"frame": 3})
+                if not r2["ok"] or float(r2["value"]) != 0.0:
+                    print("FAIL && short-circuit ", r2)
+                    quit(1); return
+                var r3 := FuncExpr.evaluate("0 || frame", {"frame": 3})
+                if not r3["ok"] or float(r3["value"]) != 3.0:
+                    print("FAIL || fallback ", r3)
+                    quit(1); return
+                var r4 := FuncExpr.evaluate("1 && frame", {"frame": 3})
+                if not r4["ok"] or float(r4["value"]) != 3.0:
+                    print("FAIL && rhs ", r4)
+                    quit(1); return
+                var r5 := FuncExpr.evaluate("1 ? 7 : missing_var", {})
+                if not r5["ok"] or float(r5["value"]) != 7.0:
+                    print("FAIL ternary true ", r5)
+                    quit(1); return
+                var r6 := FuncExpr.evaluate("0 ? missing_var : 9", {})
+                if not r6["ok"] or float(r6["value"]) != 9.0:
+                    print("FAIL ternary false ", r6)
+                    quit(1); return
+                var r7 := FuncExpr.evaluate("Math.floor(frame / 2) + 1", {"frame": 3})
+                if not r7["ok"] or float(r7["value"]) != 2.0:
+                    print("FAIL Math.floor ", r7)
+                    quit(1); return
+                var r8 := FuncExpr.evaluate("true + 1", {})
+                if r8["ok"]:
+                    print("FAIL bool arithmetic accepted ", r8)
+                    quit(1); return
+                var r9 := FuncExpr.evaluate("-true", {})
+                if r9["ok"]:
+                    print("FAIL unary -true accepted ", r9)
+                    quit(1); return
+                var r10 := FuncExpr.evaluate("1 / 0", {})
+                if not r10["ok"] or not is_inf(float(r10["value"])):
+                    print("FAIL 1/0 ", r10)
+                    quit(1); return
+
+                # P011 validation for invalid seed directives
+                for bad_dsl in [
+                    "seed 5\\nsearch synth\\nsolid().write(o0)\\nrender(o0)",
+                    "search synth\\nseed 5\\nseed 6\\nsolid().write(o0)\\nrender(o0)",
+                    "search synth\\nseed 4294967296\\nsolid().write(o0)\\nrender(o0)",
+                    "search synth\\nsolid().write(o0)\\nseed 5\\nrender(o0)",
+                ]:
+                    var p := Parser.new()
+                    p.parse_tokens(Lexer.lex(bad_dsl))
+                    if p.last_diagnostic == null or p.last_diagnostic.get("code") != "P011":
+                        print("FAIL expected P011 for ", bad_dsl, " got ", p.last_diagnostic)
+                        quit(1); return
+
+                var reg := EffectRegistry.new()
+                reg.load_all()
+                var orch := Orchestrator.new(reg)
+                var cases := [
+                    ["frame", 3, 10],
+                    ["() => frame + 0.5", 4, 10],
+                    ["seed", 5, 5],
+                    ["() => seed + 1", 6, 6],
+                ]
+                for c in cases:
+                    var expr: String = c[0]
+                    var first_val: int = c[1]
+                    var next_val: int = c[2]
+                    var dsl := "search synth, filter\\nseed 5\\nsolid().seamless(repeat: %s).write(o0)\\nrender(o0)" % expr
+                    var graph := orch.build_graph(dsl)
+                    if graph.has("compileError"):
+                        print("FAIL compile ", expr, " ", graph["compileError"])
+                        quit(1); return
+                    if int(graph.get("seed", -1)) != 5:
+                        print("FAIL graph seed ", graph.get("seed"))
+                        quit(1); return
+                    var pass_data: Dictionary = {}
+                    for p in graph["passes"]:
+                        if p.get("func") == "seamless":
+                            pass_data = p
+                            break
+                    if pass_data.is_empty():
+                        print("FAIL no seamless pass for ", expr)
+                        quit(1); return
+                    var authored = pass_data["uniforms"]["repeat"]
+                    var backend := Backend.new()
+                    backend.apply_legacy_edition(graph)
+                    backend._frame_index = 3
+                    var resolved1 := backend.resolve_pass_uniforms(pass_data)
+                    if not backend.last_resolve_error.is_empty() or resolved1["repeat"] != first_val:
+                        print("FAIL first ", expr, " got=", resolved1.get("repeat"), " err=", backend.last_resolve_error)
+                        quit(1); return
+                    backend._frame_index = DiscreteInt.DISCRETE_INT_LIMIT
+                    var resolved2 := backend.resolve_pass_uniforms(pass_data)
+                    if not backend.last_resolve_error.is_empty() or resolved2["repeat"] != next_val:
+                        print("FAIL next ", expr, " got=", resolved2.get("repeat"), " err=", backend.last_resolve_error)
+                        quit(1); return
+                    # Authored pass uniform is never mutated across frames
+                    if pass_data["uniforms"]["repeat"] != authored:
+                        print("FAIL authored uniform mutated for ", expr)
+                        quit(1); return
+                    # UBO packing uploads the evaluated integer cleanly
+                    var layout := {"repeat": {"slot": 0, "components": "x"}}
+                    var globals := {"repeat": {"type": "int", "default": 1, "min": 1, "max": 10, "uniform": "repeat"}}
+                    var bytes: PackedByteArray = backend.pack_with_layout(layout, globals, pass_data)
+                    if bytes.size() != 16 or not backend.last_pack_error.is_empty():
+                        print("FAIL pack ", expr, " err=", backend.last_pack_error)
+                        quit(1); return
+                    if bytes.to_float32_array()[0] != float(next_val):
+                        print("FAIL packed float ", expr, " got=", bytes.to_float32_array()[0])
+                        quit(1); return
+
+                    # Legacy 1.x edition skips runtime integer function evaluation
+                    if backend.is_runtime_integer_function(authored, pass_data["uniformSpecs"]["repeat"], {"shaders": "1"}):
+                        print("FAIL legacy 1.x admitted runtime integer function")
+                        quit(1); return
+
+                print("RUNTIME_INT_FUNCTIONS: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("RUNTIME_INT_FUNCTIONS: PASS", res.stdout)
+
+    def test_authored_allocation_dimension_remains_scoped_to_particle_textures(self):
+        script = """
+            extends SceneTree
+
+            const Orchestrator := preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+            const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
+
+            func _init() -> void:
+                var dsl := (
+                    "search synth, filter, render, points, mixer\\n"
+                    + "perlin(scale: 35, colorMode: rgb).write(o1)\\n"
+                    + "noise(scaleX: 80, scaleY: 80, seed: 5, speed: 30)"
+                    + ".subchain(name: \\"agents\\", id: \\"agbasecolor\\") {"
+                    + " .pointsEmit(stateSize: () => 128)"
+                    + " .physarum(diffuseTex: read(o1))"
+                    + " .pointsRender(density: 50, intensity: 80)"
+                    + " }.write(o0)\\n"
+                    + "render(o0)\\n"
+                )
+                var reg := EffectRegistry.new()
+                reg.load_all()
+                var graph := Orchestrator.new(reg).build_graph(dsl)
+                if graph.has("compileError"):
+                    print("FAIL compile stateSize program: ", graph["compileError"])
+                    quit(1); return
+
+                var emitter: Dictionary = {}
+                var consumers: Array = []
+                for p in graph["passes"]:
+                    if p.get("func") == "pointsEmit" and emitter.is_empty():
+                        emitter = p
+                    if bool(p.get("inheritsStateSize", false)) and p.get("func") == "pointsRender":
+                        consumers.append(p)
+                if emitter.is_empty() or consumers.is_empty():
+                    print("FAIL missing emitter or consumers ", emitter.size(), " ", consumers.size())
+                    quit(1); return
+                var authored = emitter["uniforms"].get("stateSize")
+                if not (authored is Dictionary) or str(authored.get("_ast", {}).get("src", "")) != "128":
+                    print("FAIL unexpected authored stateSize: ", authored)
+                    quit(1); return
+
+                var backend := Backend.new()
+                backend.apply_legacy_edition(graph)
+                var check_passes: Array = [emitter]
+                check_passes.append_array(consumers)
+                for p in check_passes:
+                    var resolved := backend.resolve_pass_uniforms(p)
+                    if not backend.last_resolve_error.is_empty():
+                        print("FAIL resolve error on ", p.get("program"), ": ", backend.last_resolve_error)
+                        quit(1); return
+                    if resolved.get("stateSize") != authored:
+                        print("FAIL stateSize evaluated on ", p.get("program"), ": ", resolved.get("stateSize"))
+                        quit(1); return
+                    var layout := {"stateSize": {"slot": 0, "components": "x"}}
+                    var globals := {"stateSize": {"type": "int", "default": 64, "min": 16, "max": 2048, "uniform": "stateSize"}}
+                    var bytes: PackedByteArray = backend.pack_with_layout(layout, globals, p)
+                    if bytes.size() != 16 or not backend.last_pack_error.is_empty():
+                        print("FAIL pack stateSize on ", p.get("program"), ": ", backend.last_pack_error)
+                        quit(1); return
+
+                var merged := backend._merge_uniforms(graph)
+                if merged.get("stateSize") != authored:
+                    print("FAIL _merge_uniforms evaluated stateSize: ", merged.get("stateSize"))
+                    quit(1); return
+
+                print("ALLOCATION_DIMENSION_SCOPE: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("ALLOCATION_DIMENSION_SCOPE: PASS", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

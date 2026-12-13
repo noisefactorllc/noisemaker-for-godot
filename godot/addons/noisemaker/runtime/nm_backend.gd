@@ -73,6 +73,7 @@ const NMHash := preload("res://addons/noisemaker/runtime/nm_hash.gd")
 const ViewContext := preload("res://addons/noisemaker/runtime/view_context.gd")
 const ProgramCamera := preload("res://addons/noisemaker/compiler/graph/program_camera.gd")
 const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
+const FuncExpr := preload("res://addons/noisemaker/runtime/func_expr.gd")
 const ENGINE_GLOBALS := {
 	"resolution": true, "time": true, "aspectRatio": true, "tileOffset": true,
 	"fullResolution": true, "renderScale": true, "deltaTime": true, "frame": true,
@@ -152,6 +153,9 @@ var rd: RenderingDevice
 var addon_dir: String
 var _override_shaders_dir: String = ""
 var _override_effects_dir: String = ""
+var _active_legacy_1x: bool = false
+var _program_seed: int = 0
+var last_resolve_error: String = ""
 var screen: Vector2i
 var _sampler: RID
 var _vfmt: int
@@ -831,14 +835,92 @@ func resolve_pass_viewport(spec: Dictionary, width: int, height: int,
 		"h": height if hspec == null else _resolve_dim(hspec, height, uniforms),
 	}
 
+func set_program_seed(seed_value: int) -> void:
+	_program_seed = seed_value
+
+func _is_legacy_1x_active() -> bool:
+	return _active_legacy_1x or not _override_shaders_dir.is_empty()
+
+func _apply_graph_state(graph: Dictionary) -> void:
+	_active_legacy_1x = _is_legacy_1x_graph(graph)
+	_program_seed = int(graph.get("seed", 0))
+
+func _frame_state() -> Dictionary:
+	var full := _tile_full_resolution if _tile_full_resolution != Vector2i.ZERO else screen
+	var aspect := float(screen.x) / float(screen.y) if screen.y != 0 else 1.0
+	var aspect_inv := 1.0 / aspect if aspect != 0.0 else 1.0
+	var inv_w := 1.0 / float(full.x) if full.x != 0 else 1.0
+	var inv_h := 1.0 / float(full.y) if full.y != 0 else 1.0
+	return {
+		"time": _time,
+		"deltaTime": _delta_time,
+		"frame": _frame_index,
+		"renderScale": _render_scale,
+		"aspectRatio": aspect,
+		"aspectInv": aspect_inv,
+		"resolution": [float(screen.x), float(screen.y)],
+		"fullResolution": [float(full.x), float(full.y)],
+		"tileOffset": [_tile_offset.x, _tile_offset.y],
+		"invFullResolution": [inv_w, inv_h],
+		"seed": _program_seed,
+	}
+
+static func _is_stored_frame_function(value) -> bool:
+	if not (value is Dictionary):
+		return false
+	var ast = value.get("_ast")
+	if not (ast is Dictionary):
+		return false
+	var kind := str(ast.get("type", ""))
+	return kind == "Func" or kind == "Ident"
+
+func is_runtime_integer_function(value, spec, graph = null) -> bool:
+	if not (spec is Dictionary) or str(spec.get("type", "")) != "int":
+		return false
+	if not _is_stored_frame_function(value):
+		return false
+	var legacy := _is_legacy_1x_graph(graph) if graph is Dictionary else _is_legacy_1x_active()
+	return not legacy
+
+static func _sizes_texture(p: Dictionary, name: String) -> bool:
+	var scoped = p.get("scopedParams")
+	if scoped is Dictionary and scoped.has(name):
+		return true
+	if name == "stateSize" and bool(p.get("inheritsStateSize", false)):
+		return true
+	if name == "volumeSize" and bool(p.get("inheritsVolumeSize", false)):
+		return true
+	return false
+
+func _evaluate_frame_function(value: Dictionary) -> Dictionary:
+	var ast: Dictionary = value["_ast"]
+	var ast_type := str(ast.get("type", ""))
+	var state := _frame_state()
+	if ast_type == "Ident":
+		var key := str(ast.get("name", ""))
+		if state.has(key):
+			return {"ok": true, "value": state[key], "error": ""}
+		return {"ok": false, "value": null, "error": "Frame state does not hold '%s'" % key}
+	if ast_type == "Func":
+		return FuncExpr.evaluate(str(ast.get("src", "")), state)
+	return {"ok": false, "value": null, "error": "Unsupported frame function AST '%s'" % ast_type}
+
+func resolve_pass_uniforms(p: Dictionary) -> Dictionary:
+	return _resolved_pass_uniforms(p)
+
 func _resolved_pass_uniforms(p: Dictionary) -> Dictionary:
 	var pass_u: Dictionary = p.get("uniforms", {})
 	if pass_u.is_empty():
 		return {}
 	var uniform_specs: Dictionary = p.get("uniformSpecs", {})
 	var resolved := {}
+	var first_err := ""
 	for k in pass_u:
-		resolved[k] = resolve_uniform_value(pass_u[k], _time, uniform_specs.get(k))
+		var sizes_texture := _sizes_texture(p, str(k))
+		resolved[k] = resolve_uniform_value(pass_u[k], _time, uniform_specs.get(k), not sizes_texture)
+		if first_err.is_empty() and not last_resolve_error.is_empty():
+			first_err = last_resolve_error
+	last_resolve_error = first_err
 	return resolved
 
 func _set_program_camera(camera) -> void:
@@ -875,6 +957,7 @@ func _current_camera() -> Dictionary:
 	return _camera_state
 
 func allocate_textures(graph: Dictionary) -> void:
+	_apply_graph_state(graph)
 	_set_program_camera(graph.get("camera"))
 	# Snapshot the previous graph's owned texture ids BEFORE any map is
 	# cleared: after this graph's allocation, everything it leaves behind is
@@ -1609,7 +1692,7 @@ func _merge_uniforms(graph: Dictionary) -> Dictionary:
 		var u: Dictionary = p.get("uniforms", {})
 		var specs: Dictionary = p.get("uniformSpecs", {})
 		for k in u:
-			out[k] = resolve_uniform_value(u[k], _time, specs.get(k))
+			out[k] = resolve_uniform_value(u[k], _time, specs.get(k), false)
 	return out
 
 func _ensure_tex(tex_id: String) -> void:
@@ -1648,6 +1731,7 @@ func _effective_effects_dir() -> String:
 	return base_dir.path_join("effects")
 
 func apply_legacy_edition(graph: Dictionary) -> void:
+	_apply_graph_state(graph)
 	var le = graph.get("legacyEdition")
 	var next_shaders := ""
 	var next_effects := ""
@@ -2622,10 +2706,58 @@ func _evaluate_automation(config: Dictionary, normalized_time: float, value_rang
 	stack.pop_back()
 	return _scale_automation_value(value, value_range)
 
-func resolve_uniform_value(value, normalized_time: float, param_spec = null):
-	if not _is_automation_value(value):
+func resolve_uniform_value(value, normalized_time: float, param_spec = null,
+		resolve_frame_function: bool = true):
+	last_resolve_error = ""
+	if value is Array:
+		var has_bound := false
+		for item in value:
+			if _is_automation_value(item):
+				has_bound = true
+				break
+		if has_bound:
+			var out := []
+			for i in value.size():
+				var item = value[i]
+				if _is_automation_value(item):
+					var comp_range = null
+					if param_spec is Dictionary:
+						var mn = param_spec.get("min")
+						var mx = param_spec.get("max")
+						var cmin = mn[i] if (mn is Array and i < mn.size()) else mn
+						var cmax = mx[i] if (mx is Array and i < mx.size()) else mx
+						if _finite_number(cmin) or _finite_number(cmax):
+							comp_range = {"min": cmin, "max": cmax}
+					out.append(_evaluate_automation(item, normalized_time, comp_range))
+				else:
+					out.append(item)
+			return out
+	var is_frame_func := resolve_frame_function and is_runtime_integer_function(value, param_spec)
+	if not is_frame_func and not _is_automation_value(value):
 		return value
-	return _evaluate_automation(value, normalized_time, param_spec)
+	var resolved
+	if is_frame_func:
+		var eval_res := _evaluate_frame_function(value)
+		if not eval_res["ok"]:
+			last_resolve_error = "Runtime integer function failed: %s" % str(eval_res["error"])
+			push_error(last_resolve_error)
+			return NAN
+		resolved = eval_res["value"]
+	else:
+		resolved = _evaluate_automation(value, normalized_time, param_spec)
+	if param_spec is Dictionary and str(param_spec.get("type", "")) == "int":
+		if _is_legacy_1x_active():
+			if bool(param_spec.get("legacyRound", false)) and _finite_number(resolved):
+				return DiscreteInt.round_discrete_canonical(float(resolved))
+			return resolved
+		var coerced := DiscreteInt.coerce_discrete_int(
+			resolved, param_spec.get("min"), param_spec.get("max"), is_frame_func)
+		if not coerced["ok"]:
+			last_resolve_error = "Automation value for integer parameter must be finite and within |round(value)| < 2^24 (got %s)" % str(resolved)
+			push_error(last_resolve_error)
+			return NAN
+		return coerced["value"]
+	return resolved
 
 func _visit_audio_requirements(value, result: Dictionary, selected_keys: Dictionary,
 		depth: int = 0) -> void:
@@ -2692,7 +2824,9 @@ func _value_floats(v) -> Array:
 		for x in v:
 			out.append(float(x))
 		return out
-	return [float(v)]
+	if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+		return [float(v)]
+	return []
 
 func _spec_for_uniform(globals: Dictionary, uniform_name: String):
 	if globals.has(uniform_name) and globals[uniform_name] is Dictionary:
@@ -2763,7 +2897,14 @@ func pack_with_layout(layout: Dictionary, globals: Dictionary, p: Dictionary) ->
 		elif ENGINE_GLOBALS.has(name):
 			vals = _engine_value(name)
 		elif pass_u.has(name):
-			vals = _value_floats(resolve_uniform_value(pass_u[name], _time, uniform_specs.get(name)))
+			var u_spec = uniform_specs.get(name)
+			var effective_spec = u_spec if u_spec is Dictionary else spec
+			var sizes_texture := _sizes_texture(p, str(name))
+			var resolved_val = resolve_uniform_value(pass_u[name], _time, effective_spec, not sizes_texture)
+			if not last_resolve_error.is_empty():
+				last_pack_error = last_resolve_error
+				return PackedByteArray()
+			vals = _value_floats(resolved_val)
 		else:
 			var default_value = _default_for_uniform(globals, str(name))
 			vals = _value_floats(default_value) if default_value != null else [0.0]
@@ -3541,7 +3682,8 @@ func _submit_render_surface(presentation_timestamp: float) -> void:
 func _condition_value(p: Dictionary, name: String):
 	var u: Dictionary = p.get("uniforms", {})
 	if u.has(name):
-		return u[name]
+		var specs: Dictionary = p.get("uniformSpecs", {})
+		return resolve_uniform_value(u[name], _time, specs.get(name), not _sizes_texture(p, name))
 	var def := _load_effect_def(str(p.get("namespace")), str(p.get("func")))
 	var globals: Dictionary = def.get("globals", {})
 	if globals.has(name) and globals[name] is Dictionary and globals[name].has("default"):
@@ -3583,7 +3725,8 @@ func _repeat_count(p: Dictionary) -> int:
 	if typeof(r) == TYPE_STRING:
 		var u: Dictionary = p.get("uniforms", {})
 		if u.has(r):
-			var v = u[r]
+			var specs: Dictionary = p.get("uniformSpecs", {})
+			var v = resolve_uniform_value(u[r], _time, specs.get(r), not _sizes_texture(p, r))
 			if typeof(v) == TYPE_FLOAT or typeof(v) == TYPE_INT:
 				return max(1, int(floor(float(v))))
 	return 1

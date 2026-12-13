@@ -157,6 +157,8 @@ func validate(ast: Dictionary) -> Dictionary:
 		"vars": (ast.get("vars", []) if ast.get("vars") is Array else []),
 		"searchNamespaces": _program_search_order,
 	}
+	if ast.get("seed") is Dictionary:
+		result["seed"] = ast["seed"].get("value")
 	if _program_shaders != null:
 		result["shaders"] = _program_shaders
 	if ast.get("migration") is Dictionary:

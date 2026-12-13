@@ -20,6 +20,12 @@ func _init() -> void:
 			# gate compares only the ok flag for files both sides reject.
 			out[f] = {"ok": false, "error": "[object Object]"}
 		else:
+			# The reference binds callSeed into non-serializable JS closures on
+			# pass uniforms; GDScript carries program seed on the graph dict for
+			# runtime evaluation. Strip it here to match the reference JSON shape.
+			if graph is Dictionary and graph.has("seed"):
+				graph = graph.duplicate()
+				graph.erase("seed")
 			out[f] = {"ok": true, "out": graph}
 	print("GRAPHDUMP:", JSON.stringify(out))
 	quit(0)

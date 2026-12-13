@@ -51,6 +51,7 @@ var _err: bool
 var options: Dictionary = {}
 var strict_subchain_arguments: bool = false
 var programSearchOrder            # null until a search directive is parsed
+var programSeed                   # null until a seed directive is parsed: {value, loc}
 var programShaders                # null until a shaders directive is parsed
 var programMigration              # null until a migration directive is parsed: {value, loc}
 var programNamespace: Dictionary  # {imports:[], default:null}
@@ -79,6 +80,7 @@ func parse_tokens(toks: Array, opts: Dictionary = {}) -> Dictionary:
 	_last_diagnostic = null
 	_last_error = ""
 	programSearchOrder = null
+	programSeed = null
 	programShaders = null
 	programMigration = null
 	programNamespace = {"imports": [], "default": null}
@@ -526,6 +528,11 @@ func _parse_program() -> Dictionary:
 			if leading_comments.size() > 0:
 				trailing_comments.append_array(leading_comments)
 			break
+		if _is_seed_directive_start():
+			_parse_seed_directive(plans.size() > 0 or vars.size() > 0 or camera_statements.size() > 0 or render != null)
+			if _err:
+				break
+			continue
 		if _is_migration_directive_start():
 			_parse_migration_directive(plans.size() > 0 or vars.size() > 0 or camera_statements.size() > 0 or render != null)
 			if _err:
@@ -595,6 +602,8 @@ func _parse_program() -> Dictionary:
 		while _peek().type == "SEMICOLON":
 			_advance()
 
+	if not _err and _is_seed_directive_start():
+		_parse_seed_directive(true)
 	if not _err and _is_shaders_directive_start():
 		var late_sh = _peek()
 		_record_diagnostic("P014", "'shaders' directive must appear before other statements %s" % [_format_coords(late_sh)], late_sh)
@@ -606,6 +615,8 @@ func _parse_program() -> Dictionary:
 			_record_diagnostic("P004", msg, eof)
 
 	var program := {"type": "Program", "plans": plans, "render": render}
+	if programSeed != null:
+		program["seed"] = programSeed
 	if programMigration != null:
 		program["migration"] = programMigration
 	if programShaders != null:
@@ -633,6 +644,45 @@ static func _is_program_camera_statement(stmt: Dictionary) -> bool:
 	return chain is Array and chain.size() == 1 and chain[0] is Dictionary \
 		and chain[0].get("type") == "Call" and chain[0].get("name") == "camera" \
 		and stmt.get("write") == null and stmt.get("write3d") == null
+
+# `seed` begins the seed directive only where a statement could not begin
+# (reference parser.js isSeedDirectiveStart).
+func _is_seed_directive_start() -> bool:
+	var tok = _peek()
+	if _get_token_prop(tok, "type", "") != "IDENT" or str(_get_token_prop(tok, "lexeme", "")) != "seed":
+		return false
+	var next_type := _type_at(current + 1)
+	return next_type != "LPAREN" and next_type != "DOT"
+
+# seed <uint32>: the program's seed, 0 to 4294967295
+# (reference parser.js parseSeedDirective, P011).
+func _parse_seed_directive(has_body_statements: bool) -> void:
+	var kw = _advance()  # consume 'seed'
+	if programSeed != null:
+		_record_diagnostic("P011", "Only one seed directive is allowed per program %s" % [_format_coords(kw)], kw)
+		return
+	if has_body_statements:
+		_record_diagnostic("P011", "'seed' directive must appear before other statements %s" % [_format_coords(kw)], kw)
+		return
+	if programSearchOrder == null:
+		_record_diagnostic("P011", "'seed' directive must follow the search directive %s" % [_format_coords(kw)], kw)
+		return
+	var value_token = _peek()
+	var lexeme := str(_get_token_prop(value_token, "lexeme", ""))
+	var digits := lexeme.length() > 0
+	for ch in lexeme:
+		if ch < "0" or ch > "9":
+			digits = false
+	var significant := lexeme.lstrip("0")
+	var parsed_val := 0 if significant.is_empty() else (int(significant) if significant.length() <= 10 else -1)
+	if str(_get_token_prop(value_token, "type", "")) != "NUMBER" or not digits \
+			or parsed_val < 0 or parsed_val > 4294967295:
+		_record_diagnostic("P011", "The seed must be a whole number from 0 to 4294967295 %s" % [_format_coords(value_token)], value_token)
+		return
+	_advance()
+	programSeed = {"value": parsed_val, "loc": {"line": _get_token_prop(kw, "line"), "col": _get_token_prop(kw, "col")}}
+	while _peek().type == "SEMICOLON":
+		_advance()
 
 # `migration` begins the migration directive only where a statement could not begin
 # (reference parser.js isMigrationDirectiveStart).
