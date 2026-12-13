@@ -14,9 +14,13 @@ layout(location = 0) out vec4 fragColor;
 vec2 rotate2D(vec2 st, float rot, float ar) {
     st.x *= ar;
     float angle = rot * PI;
-    st -= vec2(0.5 * ar, 0.5);
-    st = mat2(cos(angle), -sin(angle), sin(angle), cos(angle)) * st;
-    st += vec2(0.5 * ar, 0.5);
+    vec2 center = vec2(0.5 * ar, 0.5);
+    st -= center;
+    float c = cos(angle);
+    float s = sin(angle);
+    // Match the reference's column order on Metal. Adding the center last
+    // can shift a derivative and send a nearest tap to the adjacent texel.
+    st = vec2(c, -s) * st.xx + center + vec2(s, c) * st.yy;
     st.x /= ar;
     return st;
 }
