@@ -91,9 +91,9 @@ export function legacyRelease (version) {
   }
 }
 
-// The reference source tree at a legacy release's revision. NM_LEGACY_REFERENCE_ROOT names a
-// prepared tree; otherwise the tree is extracted from the reference clone's history (fetched by
-// revision when the clone is shallow) beside the clone, once, and reused.
+// NM_LEGACY_REFERENCE_ROOT names a prepared tree. Otherwise cache the legacy
+// revision beside the reference, whether it is a clone or a regular-file export.
+const REFERENCE_URL = 'https://github.com/noisefactorllc/noisemaker'
 const LEGACY_TREE_PATHS = ['shaders/src', 'shaders/effects', 'shaders/shared', 'share', 'package.json']
 const LEGACY_TREE_REQUIRED = ['shaders/src', 'shaders/effects', 'package.json']
 
@@ -129,20 +129,31 @@ export function legacyReferenceRoot (referenceRoot, revision) {
   }
   const root = `${resolve(referenceRoot)}.legacy-${revision}`
   if (completeTree(root, revision)) return root
-  const git = referenceGit(referenceRoot)
-  if (git(['cat-file', '-e', `${revision}^{commit}`]).status !== 0) {
-    const fetched = git(['fetch', '-q', '--depth', '1', 'origin', revision])
-    if (fetched.status !== 0) throw new Error(`Cannot fetch the legacy reference revision ${revision}: ${fetched.stderr}`)
+  const clone = existsSync(join(referenceRoot, '.git'))
+  const source = clone ? referenceRoot : mkdtempSync(root + '.fetch-')
+  try {
+    const git = referenceGit(source)
+    if (!clone) {
+      const init = git(['init', '-q', '--bare', '-b', 'main'])
+      if (init.status !== 0) throw new Error('Cannot initialize the legacy reference repository: ' + init.stderr)
+    }
+    if (!clone || git(['cat-file', '-e', `${revision}^{commit}`]).status !== 0) {
+      const remote = clone ? 'origin' : REFERENCE_URL
+      const fetched = git(['fetch', '-q', '--no-tags', '--depth', '1', remote, revision])
+      if (fetched.status !== 0) throw new Error(`Cannot fetch the legacy reference revision ${revision}: ${fetched.stderr}`)
+    }
+    return extractLegacyTree(referenceRoot, revision, source)
+  } finally {
+    if (!clone) rmSync(source, { recursive: true, force: true })
   }
-  return extractLegacyTree(referenceRoot, revision)
 }
 
 // Each mint extracts into a private sibling. Serialize only the final check and
 // rename so concurrent mints cannot displace a tree another mint just published.
-export function extractLegacyTree (referenceRoot, revision) {
+export function extractLegacyTree (referenceRoot, revision, source = referenceRoot) {
   const root = resolve(referenceRoot) + '.legacy-' + revision
   if (completeTree(root, revision)) return root
-  const git = referenceGit(referenceRoot)
+  const git = referenceGit(source)
   // Take the reference paths the revision has: a 1.x revision predates shaders/shared.
   const listed = git(['ls-tree', '--name-only', revision, '--', ...LEGACY_TREE_PATHS])
   if (listed.status !== 0) throw new Error(`Cannot list the legacy reference tree at ${revision}: ${listed.stderr}`)

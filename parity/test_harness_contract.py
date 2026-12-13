@@ -160,6 +160,44 @@ assert.throws(() => assertReferenceRefusal('solid', { ...refusal, stage: 'parse'
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_legacy_reference_from_regular_files_fetches_into_a_private_repository(self):
+        reference = self.tmp / "reference"
+        (reference / "shaders/src").mkdir(parents=True)
+        (reference / "shaders/effects").mkdir()
+        (reference / "shaders/src/index.js").write_text("export {}\n")
+        (reference / "shaders/effects/manifest.json").write_text('{"current":{}}\n')
+        (reference / "package.json").write_text('{"type":"module"}\n')
+
+        # Redirect the upstream URL to a local tree. No network or checkout is needed.
+        upstream = self.tmp / "upstream"
+        shutil.copytree(reference, upstream)
+        (upstream / "shaders/effects/manifest.json").write_text('{"legacy":{}}\n')
+        git = ["git", "-C", str(upstream)]
+        subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        revision = subprocess.check_output(git + ["write-tree"], text=True).strip()
+        module = (REPO / "parity/legacy-route.mjs").as_uri()
+        script = f"""
+import {{ legacyReferenceRoot }} from {json.dumps(module)}
+console.log(legacyReferenceRoot(process.env.NM_REFERENCE_ROOT, {json.dumps(revision)}))
+"""
+        env = dict(os.environ, NM_REFERENCE_ROOT=str(reference), GIT_ALLOW_PROTOCOL="file",
+                   GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{upstream.as_uri()}.insteadOf",
+                   GIT_CONFIG_VALUE_0="https://github.com/noisefactorllc/noisemaker")
+        env.pop("NM_LEGACY_REFERENCE_ROOT", None)
+        root = self.tmp / f"reference.legacy-{revision}"
+        for _ in range(2):
+            result = subprocess.run(["node", "--input-type=module", "-e", script],
+                                    env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(Path(result.stdout.strip()), root)
+            self.assertEqual((root / ".complete").read_text().strip(), revision)
+            self.assertEqual((root / "shaders/effects/manifest.json").read_text(), '{"legacy":{}}\n')
+            self.assertFalse((reference / ".git").exists())
+            self.assertEqual((reference / "shaders/effects/manifest.json").read_text(), '{"current":{}}\n')
+            env["GIT_ALLOW_PROTOCOL"] = ""  # A warm cache must work offline.
+        self.assertEqual(set(self.tmp.iterdir()), {reference, upstream, root})
+
     def test_legacy_reference_tree_takes_only_the_paths_its_revision_has(self):
         # A 1.x revision predates shaders/shared; its tree must still extract,
         # and a revision without the effects store must fail by name.
