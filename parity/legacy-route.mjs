@@ -59,7 +59,18 @@ export function assertReferenceRefusal (name, expected, error) {
 
 export async function routeProgram (name, source, referenceRoot) {
   if (Object.hasOwn(refusalCases(), name)) throw new Error('Run the refusal checks for ' + name + ' through scripts/parity-summary')
-  const lang = (file) => import(pathToFileURL(join(referenceRoot, 'shaders', 'src', file)).href)
+  const lang = async (file) => {
+    const resolved = join(referenceRoot, 'shaders', 'src', file)
+    try {
+      return await import(pathToFileURL(resolved).href)
+    } catch (error) {
+      if (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'ENOENT') {
+        throw new Error('the reference engine is missing ' + resolved +
+          ' (set NM_REFERENCE_ROOT to a noisemaker checkout that contains the reference pin, or unset it so scripts/parity-summary provisions one)')
+      }
+      throw error
+    }
+  }
   const [{ migrate }, { extractShadersPragma }] = await Promise.all([
     lang('lang/migration.js'), lang('runtime/shaders-pragma.js')
   ])
@@ -210,6 +221,13 @@ function readRevision (root) {
 // provider's effects. The GLSL is not needed to compile a graph.
 export async function loadLegacyEdition (referenceRoot, legacyRoot, version) {
   const pragma = await import(pathToFileURL(join(referenceRoot, 'shaders', 'src', 'runtime', 'shaders-pragma.js')).href)
+    .catch((error) => {
+      if (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'ENOENT') {
+        throw new Error('the reference engine is missing ' + join(referenceRoot, 'shaders', 'src', 'runtime', 'shaders-pragma.js') +
+          ' (set NM_REFERENCE_ROOT to a noisemaker checkout that contains the reference pin, or unset it so scripts/parity-summary provisions one)')
+      }
+      throw error
+    })
   const manifest = JSON.parse(readFileSync(join(legacyRoot, 'shaders', 'effects', 'manifest.json'), 'utf8'))
   const edition = pragma.createLegacyEdition(version, { kind: 'host-provider', manifest })
   edition.manifest = manifest

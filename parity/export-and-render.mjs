@@ -55,12 +55,39 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 // Reference (golden) engine path comes from NM_REFERENCE_ROOT. Set
 // with NM_REFERENCE_ROOT if it's elsewhere. (This repo was split out of
 // a monorepo.)
-if (!process.env.NM_REFERENCE_ROOT) {
-  throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
-    + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
-    + 'This repo does NOT assume a sibling checkout.')
+// NM_REFERENCE_ROOT must carry the reference tree: routeProgram imports the
+// migration and pragma modules from it, and the mint harness runs from it.
+// A set-but-incomplete variable would die later inside an ESM import with no
+// named cause, so resolve the root through scripts/parity-summary
+// --reference-root: it validates a host checkout and falls back to the
+// self-provisioned pin-clone.
+const REFERENCE_ROOT_FILES = [
+  join('shaders', 'src', 'lang', 'migration.js'),
+  join('shaders', 'src', 'runtime', 'shaders-pragma.js'),
+  join('vendor', 'shade-mcp', 'harness', 'index.js'),
+]
+let REFERENCE_ROOT
+const declaredRoot = process.env.NM_REFERENCE_ROOT
+if (declaredRoot && REFERENCE_ROOT_FILES.every((f) => existsSync(join(declaredRoot, f)))) {
+  REFERENCE_ROOT = resolve(declaredRoot)
+} else {
+  const helper = spawnSync('bash',
+    [join(__dirname, '..', 'scripts', 'parity-summary'), '--reference-root'],
+    { encoding: 'utf8' })
+  const resolvedRoot = helper.status === 0
+    ? helper.stdout.trim().split('\n').filter((l) => l.trim()).pop() || ''
+    : ''
+  if (!resolvedRoot) {
+    throw new Error('cannot obtain the reference engine: set NM_REFERENCE_ROOT to a checkout of the Noisemaker\n'
+      + 'reference repo (the JS/WebGL2 engine) that contains shaders/src/lang/migration.js.\n'
+      + (helper.stderr || '').trim())
+  }
+  REFERENCE_ROOT = resolve(resolvedRoot)
 }
-const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
+// Every other tool that reads the variable in-process (tools/export-graph.mjs,
+// parity/reference_reset.mjs) and every spawned child inherits the resolved
+// root, so a runner-provisioned incomplete checkout cannot leak into them.
+process.env.NM_REFERENCE_ROOT = REFERENCE_ROOT
 
 const HARNESS = join(REFERENCE_ROOT, 'vendor', 'shade-mcp', 'harness', 'index.js')
 const EXPORT_GRAPH = join(__dirname, '..', 'tools', 'export-graph.mjs')

@@ -350,6 +350,15 @@ if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   diag "[REFERENCE] using $NM_REFERENCE_ROOT"
 fi
 
+if [ "${1:-}" = "--reference-root" ]; then
+  # Quiet mode for callers that need the resolved reference root itself
+  # (parity/export-and-render.mjs runs routeProgram against it): print the
+  # usable root and exit. Diagnostics go to stderr, so stdout carries only
+  # the path.
+  printf '%s\n' "$NM_REFERENCE_ROOT"
+  exit 0
+fi
+
 # The mint must run on the GPU wherever a window can open (parity/README.md,
 # "Mint goldens on the GPU"): the headless shell renders WebGL2 with
 # SwiftShader, and SwiftShader goldens push isolated rounding differences
