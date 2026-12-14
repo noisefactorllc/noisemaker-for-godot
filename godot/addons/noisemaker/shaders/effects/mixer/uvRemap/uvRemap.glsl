@@ -68,7 +68,9 @@ void main() {
 	remappedUV = applyWrap(remappedUV, wrapI);
 
 	vec2 sampleUV = (remappedUV * fullResolution - tileOffset) / resolution;
-	sampleUV = fract(sampleUV);
+	if (wrapI == 2) {
+		sampleUV = fract(sampleUV);
+	}
 
 	vec4 result;
 	if (sampleFromB == 1) {

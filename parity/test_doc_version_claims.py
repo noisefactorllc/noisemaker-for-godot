@@ -51,6 +51,29 @@ def _releases_at(sha, ls_remote_output):
     return found
 
 
+def _newest_release(ls_remote_output):
+    """The newest release version in ls-remote --tags output, or None."""
+    found = set()
+    for line in ls_remote_output.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 2:
+            continue
+        match = re.fullmatch(rf"refs/tags/v({VERSION})(\^\{{\}})?", parts[1])
+        if match:
+            found.add(match.group(1))
+    if not found:
+        return None
+    def key(version):
+        release, _, pre = version.partition("-")
+        numbers = [int(part) for part in release.split(".")]
+        # A prerelease sorts before its own release; prerelease identifiers
+        # compare numerically when they are numeric.
+        pre_key = [int(part) if part.isdigit() else part
+                   for part in pre.split(".") if part] if pre else None
+        return (numbers, pre_key is not None, pre_key or [])
+    return max(found, key=key)
+
+
 def _pin_release():
     pin = _pin()
     listed = subprocess.run(
@@ -63,12 +86,24 @@ def _pin_release():
             f"(exit {listed.returncode}): {listed.stderr.strip()}"
         )
     releases = _releases_at(pin, listed.stdout)
-    if len(releases) != 1:
+    if len(releases) == 1:
+        return releases.pop()
+    if releases:
         raise AssertionError(
-            f"the parity pin {pin} resolves to {sorted(releases) or 'no'} "
+            f"the parity pin {pin} resolves to {sorted(releases)} "
             f"release tags; expected exactly one"
         )
-    return releases.pop()
+    # Between releases the pin may sit ahead of the newest release tag: the
+    # sync moves the pin to the reference commit the port was ported from
+    # before upstream tags that commit. The claims must still name the newest
+    # release, and must not drift from it while the pin runs ahead.
+    newest = _newest_release(listed.stdout)
+    if newest is None:
+        raise AssertionError(
+            f"the parity pin {pin} resolves to no release tags and the "
+            f"reference publishes none"
+        )
+    return newest
 
 
 def _tracked_docs():

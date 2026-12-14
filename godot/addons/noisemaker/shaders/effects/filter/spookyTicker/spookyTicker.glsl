@@ -1,36 +1,23 @@
 #version 450
-// filter/spookyTicker (program "spookyTicker") — ported PIXEL-IDENTICALLY from
-// wgsl/spookyTicker.wgsl. Scrolling bank_ocr digit rows along the BOTTOM of the frame, each
+// filter/spookyTicker (program "spookyTicker") — ported from glsl/spookyTicker.glsl
+// (upstream 237813c5). Scrolling bank_ocr digit rows along the BOTTOM of the frame, each
 // row scrolling at a seed-derived speed, screen-blended bright with a soft drop shadow. Single
 // fragment pass.
 //
 // No-layout effect (spookyTicker.json has NO uniformLayout): the backend SYNTHESIZES the Params
 // UBO + `#define <name> data[slot].comp` for the params (speed, alpha, rows, seed) and the
-// engine global `time` (the WGSL binds `time` as a uniform; here it is the injected engine
-// global). Use bare names. `rows`/`seed` are int params arriving as float → int() at the use
-// sites (matching the WGSL i32()). `time` is the engine global — no local collides with it.
+// engine globals (time, tileOffset, fullResolution, renderScale). Use bare names.
+// `rows`/`seed` are int params arriving as float -> int() at the use sites.
 //
-// Y-CONVENTION: the WGSL is top-left (@position) and the reference GLSL is GL bottom-left; BOTH
-// compute `pyFromBottom = floor((1 - uv.y) * dims.y)` from the bottom, so they agree (unlike
-// osd). gl_FragCoord here is TOP-LEFT and our pipeline applies one present-flip (snapshot
-// flip_y) that cancels the reference's present-flip, so we port the body VERBATIM on
-// gl_FragCoord: uv = gl_FragCoord.xy / dims, pyFromBottom from (1 - uv.y). NO per-effect flip.
-// The reference GLSL's renderScale scaling (iScale/ROW_GAP/shadowOff) is a no-op at
-// renderScale=1 (the parity harness), so the WGSL's fixed constants are numerically identical.
-//
-// WGSL→GLSL: textureDimensions→textureSize; textureLoad→texelFetch (integer coord, no sampler);
-// `v >> u32(n)`→`v >> uint(n)`; `^`/`*` precedence kept with explicit parens as in the WGSL.
+// FLIP CONVENTION: this port's pipeline applies one present-flip (snapshot flip_y) that
+// cancels the reference's present-flip, so the body runs verbatim on gl_FragCoord exactly
+// as the reference GLSL does.
 layout(set = 0, binding = 1) uniform sampler2D inputTex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 frag;
 
-const int GLYPH_W = 7;
-const int GLYPH_H = 8;
-const int SCALE = 3;
-const int CELL_W = 21;  // GLYPH_W * SCALE
-const int CELL_H = 24;  // GLYPH_H * SCALE
-const int ROW_GAP = 4;
-
+// Bank OCR bitmaps: 10 digits, 7 wide x 8 tall each
+// Index as GLYPHS[digit * 8 + row], test bit (val >> (6 - col)) & 1
 const int GLYPHS[80] = int[80](
 	0x3C, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00,
 	0x18, 0x08, 0x08, 0x08, 0x1C, 0x1C, 0x1C, 0x00,
@@ -44,19 +31,25 @@ const int GLYPHS[80] = int[80](
 	0x3E, 0x22, 0x22, 0x3E, 0x06, 0x06, 0x06, 0x00
 );
 
+const int GLYPH_W = 7;
+const int GLYPH_H = 8;
+const int BASE_SCALE = 3;
+const int BASE_ROW_GAP = 4;
+
 uint hash_mix(uint v) {
-	uint r = v;
-	r = r ^ (r >> 16u);
-	r = r * 0x7feb352du;
-	r = r ^ (r >> 15u);
-	r = r * 0x846ca68bu;
-	r = r ^ (r >> 16u);
-	return r;
+	v = v ^ (v >> 16u);
+	v = v * 0x7feb352du;
+	v = v ^ (v >> 15u);
+	v = v * 0x846ca68bu;
+	v = v ^ (v >> 16u);
+	return v;
 }
 
-float sample_glyph(int digit, int localX, int localY) {
-	int gx = localX / SCALE;
-	int gy = localY / SCALE;
+// Sample the bitmap for a given digit at pixel-local coords
+float sample_glyph(int digit, int localX, int localY, int iScale) {
+	// Scale down to glyph coords
+	int gx = localX / iScale;
+	int gy = localY / iScale;
 	if (gx < 0 || gx >= GLYPH_W || gy < 0 || gy >= GLYPH_H) {
 		return 0.0;
 	}
@@ -64,43 +57,55 @@ float sample_glyph(int digit, int localX, int localY) {
 	return float((row >> uint(6 - gx)) & 1);
 }
 
-float ticker_row_mask(int pixelX, int pixelY, int rowSeed, float t) {
-	float scrollSpeed = 0.5 + float(hash_mix(uint(rowSeed) ^ 17u) & 0xFFFFu) / 65535.0 * 1.5;
-	int offset = int(floor(t * scrollSpeed * 120.0));
+// Get the ticker mask value at a given pixel position for one row
+float ticker_row_mask(int pixelX, int pixelY, int rowSeed, float loopT, float spd, int CELL_W, int iScale) {
+	// Periodic digit tape per row so scrolling wraps seamlessly over time in [0, 1)
+	int baseCells = 12 + int(hash_mix(uint(rowSeed) ^ 17u) % 13u);
+	int loopCells = spd <= 0.0 ? 0 : max(int(round(float(baseCells) * spd)), 1);
+	int offset = loopCells > 0 ? int(floor(loopT * float(loopCells * CELL_W))) : 0;
 
 	int sx = pixelX + offset;
-	int cellX;
-	if (sx >= 0) {
-		cellX = sx / CELL_W;
-	} else {
-		cellX = (sx - CELL_W + 1) / CELL_W;
-	}
+	// Handle negative modulo
+	int cellX = sx >= 0 ? sx / CELL_W : (sx - CELL_W + 1) / CELL_W;
 	int localX = sx - cellX * CELL_W;
+	int wrappedCellX = loopCells > 0 ? ((cellX % loopCells) + loopCells) % loopCells : cellX;
 
-	uint h = hash_mix(uint(cellX) ^ (uint(rowSeed) * 997u));
+	// Which digit for this cell
+	uint h = hash_mix(uint(wrappedCellX) ^ uint(rowSeed) * 997u);
 	int digit = int(h % 10u);
 
-	return sample_glyph(digit, localX, pixelY);
+	return sample_glyph(digit, localX, pixelY, iScale);
 }
 
 void main() {
+	// Scale pixel-space sizes by renderScale for high-res export
+	int iScale = max(int(float(BASE_SCALE) * renderScale), 1);
+	int CELL_W = GLYPH_W * iScale;
+	int CELL_H = GLYPH_H * iScale;
+	int ROW_GAP = max(int(float(BASE_ROW_GAP) * renderScale), 1);
+
 	vec2 dims = vec2(textureSize(inputTex, 0));
-	vec2 uv = gl_FragCoord.xy / dims;
+	vec2 fullRes = fullResolution.x > 0.0 ? fullResolution : dims;
+	vec2 globalCoord = gl_FragCoord.xy + tileOffset;
 	vec4 src = texelFetch(inputTex, ivec2(gl_FragCoord.xy), 0);
 
-	float t = time * speed;
-	uint baseSeed = hash_mix(uint(seed) * 7919u);
+	float loopT = fract(time);
+	float spd = max(speed, 0.0);
+	uint baseSeed = hash_mix(uint(int(seed)) * 7919u);
 
+	// Total height of ticker region in pixels
 	int totalH = int(rows) * (CELL_H + ROW_GAP);
 
-	int px = int(floor(uv.x * dims.x));
-	int pyFromBottom = int(floor((1.0 - uv.y) * dims.y));
+	// Global pixel coords so tiled renders match single renders
+	int px = int(floor(globalCoord.x));
+	int pyFromBottom = int(floor(fullRes.y - globalCoord.y));
 
 	if (pyFromBottom >= totalH) {
 		frag = src;
 		return;
 	}
 
+	// Which row and local Y within it
 	int rowStride = CELL_H + ROW_GAP;
 	int rowIdx = pyFromBottom / rowStride;
 	int localY = pyFromBottom - rowIdx * rowStride;
@@ -112,16 +117,22 @@ void main() {
 
 	int rowSeed = int(hash_mix(uint(rowIdx) + baseSeed));
 
-	float mask = ticker_row_mask(px, localY, rowSeed, t);
+	// Main glyph
+	float mask = ticker_row_mask(px, localY, rowSeed, loopT, spd, CELL_W, iScale);
 
+	// Shadow: sample at offset pixels — shifted right and down, scaled
 	float shadow = 0.0;
-	int shadowLocalY = localY + 2;
+	int shadowOff = max(int(2.0 * renderScale), 1);
+	int shadowLocalY = localY + shadowOff;
 	if (shadowLocalY < CELL_H) {
-		shadow = ticker_row_mask(px + 2, shadowLocalY, rowSeed, t);
+		shadow = ticker_row_mask(px + shadowOff, shadowLocalY, rowSeed, loopT, spd, CELL_W, iScale);
 	}
 
+	// Composite
 	vec3 result = src.rgb;
+	// Shadow darkens
 	result = result * (1.0 - shadow * 0.4 * alpha);
+	// Glyph brightens (screen blend)
 	result = max(result, vec3(mask) * alpha);
 
 	frag = vec4(clamp(result, vec3(0.0), vec3(1.0)), src.a);

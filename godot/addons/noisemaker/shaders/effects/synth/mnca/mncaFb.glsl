@@ -28,6 +28,7 @@ layout(set = 0, binding = 1) uniform sampler2D bufTex;
 layout(set = 0, binding = 2) uniform sampler2D seedTex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 fragColor;
+#include "shared/hash.glsl"
 
 /*
  * Multi-neighbourhood cellular automata feedback pass.
@@ -43,10 +44,6 @@ float map(float value, float inMin, float inMax, float outMin, float outMax) {
 
 float lum(vec3 color) {
     return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-}
-
-float random(vec2 st) {
-    return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
 }
 
 // Neighbourhood 1 = circle with r = 3.
@@ -126,8 +123,7 @@ void main() {
 
     // Initialize when reset button pressed or when buffer is completely empty (first load)
     if ((resetState != 0.0) || bufferIsEmpty) {
-        float r = random(uv + vec2(float(int(seed))));
-        float alive = step(0.5, r);
+        float r = nm_hash_to_unorm(nm_cell_hash2(ivec2(gl_FragCoord.xy), nm_seed_u32(int(seed))));        float alive = step(0.5, r);
         fragColor = vec4(alive, alive, alive, 1.0);
         return;
     }

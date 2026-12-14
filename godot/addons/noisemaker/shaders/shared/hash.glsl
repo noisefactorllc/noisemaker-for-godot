@@ -1,5 +1,7 @@
 // Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
 // Shared module shared/hash.glsl. Contains no version directive.
+// Parameter names never reuse a name a port effect injects as a #define
+// (such as `seed`): the macro would expand inside these signatures.
 
 uint nm_hash_u32(uint u) {
     uint state = u * 747796405u + 2891336453u;
@@ -35,16 +37,16 @@ float nm_hash_to_unorm(uint h) {
     return float(h >> 8u) * (1.0 / 16777216.0);
 }
 
-uint nm_seed_u32(int seed) {
-    return uint(seed);
+uint nm_seed_u32(int seed_) {
+    return uint(seed_);
 }
 
-uint nm_rand_u32(uint seed, uint index) {
-    return nm_hash_uvec2(uvec2(seed, index));
+uint nm_rand_u32(uint seed_, uint index_) {
+    return nm_hash_uvec2(uvec2(seed_, index_));
 }
 
-float nm_rand_f32(uint seed, uint index) {
-    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+float nm_rand_f32(uint seed_, uint index_) {
+    return nm_hash_to_unorm(nm_rand_u32(seed_, index_));
 }
 
 int nm_lattice_i32(float x) {
@@ -59,10 +61,10 @@ ivec3 nm_lattice_ivec3(vec3 p) {
     return ivec3(floor(p));
 }
 
-uint nm_cell_hash2(ivec2 cell, uint seed) {
-    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+uint nm_cell_hash2(ivec2 cell_, uint seed_) {
+    return nm_hash_uvec3(uvec3(uint(cell_.x), uint(cell_.y), seed_));
 }
 
-uint nm_cell_hash3(ivec3 cell, uint seed) {
-    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+uint nm_cell_hash3(ivec3 cell_, uint seed_) {
+    return nm_hash_uvec4(uvec4(uint(cell_.x), uint(cell_.y), uint(cell_.z), seed_));
 }

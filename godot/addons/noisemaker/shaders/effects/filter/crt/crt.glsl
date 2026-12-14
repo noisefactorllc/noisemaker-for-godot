@@ -38,6 +38,7 @@
 layout(set = 0, binding = 1) uniform sampler2D inputTex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 frag;
+#include "shared/hash.glsl"
 
 const float PI = 3.14159265358979323846;
 const float TAU = 6.28318530717958647692;
@@ -45,10 +46,6 @@ const float INV_THREE = 0.3333333333333333;
 
 float clamp01(float value) {
 	return clamp(value, 0.0, 1.0);
-}
-
-float random_scalar(float seedArg) {
-	return fract(sin(seedArg) * 43758.5453123);
 }
 
 vec2 freq_for_shape(float base_freq, float width, float height) {
@@ -217,7 +214,7 @@ float animated_simplex_value(vec2 uv, float timeArg, float speedArg) {
 	));
 	float value = clamp(base_noise * 0.5 + 0.5, 0.0, 1.0);
 
-	if (speedArg != 0.0 && timeArg != 0.0) {
+	if (speedArg != 0.0) {
 		vec3 time_seed = vec3(
 			base_seed.x + 54.0,
 			base_seed.y + 82.0,
@@ -230,7 +227,10 @@ float animated_simplex_value(vec2 uv, float timeArg, float speedArg) {
 		));
 		float time_value = clamp(time_noise * 0.5 + 0.5, 0.0, 1.0);
 		float scaled_time = periodic_value(timeArg, time_value) * speedArg;
-		value = clamp01(periodic_value(scaled_time, value));
+		float warped = clamp01(periodic_value(scaled_time, value));
+		float anchor_s = sin(angle * 0.5);
+		float anchor = anchor_s * anchor_s;
+		value = value + (warped - value) * anchor;
 	}
 
 	return clamp01(value);
@@ -284,25 +284,23 @@ float lerp(float a, float b, float t) {
 	return a + (b - a) * t;
 }
 
-float hash3(ivec3 coord, float seedArg) {
-	vec3 base = vec3(coord);
-	float dot_value = dot(base, vec3(12.9898, 78.233, 37.719)) + seedArg * 0.001;
-	return fract(sin(dot_value) * 43758.5453);
+float hash3(ivec3 coord, uint seedU) {
+	return nm_hash_to_unorm(nm_cell_hash3(coord, seedU));
 }
 
-float value_noise_3d(vec3 coord, float seedArg) {
-	ivec3 cell = ivec3(floor(coord));
+float value_noise_3d(vec3 coord, uint seedU) {
+	ivec3 cell_i = nm_lattice_ivec3(coord);
 	vec3 local = fract(coord);
 	vec3 smooth_t = fade_vec3(local);
 
-	float c000 = hash3(cell, seedArg);
-	float c100 = hash3(cell + ivec3(1, 0, 0), seedArg);
-	float c010 = hash3(cell + ivec3(0, 1, 0), seedArg);
-	float c110 = hash3(cell + ivec3(1, 1, 0), seedArg);
-	float c001 = hash3(cell + ivec3(0, 0, 1), seedArg);
-	float c101 = hash3(cell + ivec3(1, 0, 1), seedArg);
-	float c011 = hash3(cell + ivec3(0, 1, 1), seedArg);
-	float c111 = hash3(cell + ivec3(1, 1, 1), seedArg);
+	float c000 = hash3(cell_i, seedU);
+	float c100 = hash3(cell_i + ivec3(1, 0, 0), seedU);
+	float c010 = hash3(cell_i + ivec3(0, 1, 0), seedU);
+	float c110 = hash3(cell_i + ivec3(1, 1, 0), seedU);
+	float c001 = hash3(cell_i + ivec3(0, 0, 1), seedU);
+	float c101 = hash3(cell_i + ivec3(1, 0, 1), seedU);
+	float c011 = hash3(cell_i + ivec3(0, 1, 1), seedU);
+	float c111 = hash3(cell_i + ivec3(1, 1, 1), seedU);
 
 	float x00 = lerp(c000, c100, smooth_t.x);
 	float x10 = lerp(c010, c110, smooth_t.x);
@@ -408,12 +406,15 @@ float apply_vignette(float value, float brightness, float mask, float alphaArg) 
 	return mix(value, edge_mix, clamp(alphaArg, 0.0, 1.0));
 }
 
-// Generate base scanline values (2x1 noise pattern)
-vec2 get_scanline_base_values(float timeArg, float speedArg) {
-	float time_scaled = timeArg * speedArg * 0.1;
-	float noise_seed = 19.37 + float(seed) * 31.0;
-	float noise0 = value_noise_3d(vec3(0.0, 0.0, time_scaled), noise_seed);
-	float noise1 = value_noise_3d(vec3(1.0, 0.0, time_scaled), noise_seed);
+// Generate base scanline values (2x1 noise pattern), 1-periodic in time
+vec2 get_scanline_base_values(float loop_time, float speedArg, uint seedU) {
+	float angle = loop_time * TAU;
+	float radius = speedArg * 0.1;
+	float y_off = (cos(angle) - 1.0) * radius;
+	float z_off = sin(angle) * radius;
+	uint scan_seed = seedU ^ 0x517cc1b7u;
+	float noise0 = value_noise_3d(vec3(0.0, y_off, z_off), scan_seed);
+	float noise1 = value_noise_3d(vec3(1.0, y_off, z_off), scan_seed);
 	return vec2(noise0, noise1);
 }
 
@@ -479,6 +480,9 @@ void main() {
 	vec2 fullRes = fullResolution.x > 0.0 ? fullResolution : resolution;
 	float width_f = max(fullRes.x / rs, 1.0);
 	float height_f = max(fullRes.y / rs, 1.0);
+	float loop_time = fract(time);
+	float speed_val = speed;
+	uint seedU = nm_seed_u32(int(seed));
 	float x = (float(global_id.x) + tileOffset.x) / rs;
 	float y = (float(global_id.y) + tileOffset.y) / rs;
 
@@ -489,14 +493,14 @@ void main() {
 		width_f,
 		height_f,
 		freq,
-		time,
-		speed,
+		loop_time,
+		speed_val,
 		displacement
 	);
 
 	// Step 2: Sample the procedural scanline texture at the WARPED coordinates.
 	// This correctly applies the lens warp to the scanlines.
-	vec2 scanline_base = get_scanline_base_values(time, speed);
+	vec2 scanline_base = get_scanline_base_values(loop_time, speed_val, seedU);
 	float scan_value = sample_scanline_bilinear(x + base_offsets.x, y + base_offsets.y, width_f, height_f, scanline_base);
 
 	// Step 3: Sample the input texture at the ORIGINAL, un-warped coordinates.
@@ -515,16 +519,15 @@ void main() {
 	// Step 5: Chromatic aberration, hue shift, saturation, and vignette.
 	// (channels >= 2.5 always true for RGBA; condition kept verbatim.)
 	if (4.0 >= 2.5) {
-		float seed_base = 17.0 + float(seed) * 73.0;
-		float displacement_base = 0.0125 + random_scalar(seed_base + 0.37) * 0.00625;
-		float simplex_value = random_scalar(seed_base + 0.73);
+		float displacement_base = 0.0125 + nm_rand_f32(seedU, 0u) * 0.00625;
+		float simplex_value = nm_rand_f32(seedU, 1u);
 		float displacement_pixels = displacement_base * width_f * simplex_value;
 
 		float singularity = compute_singularity(x, y, width_f, height_f);
 		float aber_mask = pow(singularity, 3.0);
 		float gradient = clamp(x / (width_f - 1.0), 0.0, 1.0);
 
-		float hue_shift = random_scalar(seed_base + 1.91) * 0.25 - 0.125;
+		float hue_shift = nm_rand_f32(seedU, 2u) * 0.25 - 0.125;
 
 		// Red channel sample point (aberration shift)
 		float red_x = min(x + displacement_pixels, width_f - 1.0);
@@ -539,8 +542,8 @@ void main() {
 			width_f,
 			height_f,
 			freq,
-			time,
-			speed,
+			loop_time,
+			speed_val,
 			displacement
 		);
 		float red_scan_val = sample_scanline_bilinear(red_sample_x + red_offsets.x, y + red_offsets.y, width_f, height_f, scanline_base);
@@ -562,8 +565,8 @@ void main() {
 			width_f,
 			height_f,
 			freq,
-			time,
-			speed,
+			loop_time,
+			speed_val,
 			displacement
 		);
 		float blue_scan_val = sample_scanline_bilinear(blue_sample_x + blue_offsets.x, y + blue_offsets.y, width_f, height_f, scanline_base);
@@ -583,7 +586,7 @@ void main() {
 		color = adjust_saturation(color, 1.125);
 
 		// Step 7: Vignette
-		float vignette_alpha = random_scalar(seed_base + 3.17) * 0.175;
+		float vignette_alpha = nm_rand_f32(seedU, 3u) * 0.175;
 		float vignette_mask = singularity;
 		color.x = apply_vignette(color.x, 0.0, vignette_mask, vignette_alpha);
 		color.y = apply_vignette(color.y, 0.0, vignette_mask, vignette_alpha);

@@ -156,6 +156,7 @@ layout(location = 0) out vec4 fragColor;
 #ifndef DEPTH_SOURCE
 #define DEPTH_SOURCE 0
 #endif
+#include "shared/hash.glsl"
 // See "Y ORIENTATION" above.
 const float TOP_SIGN = 1.0;
 
@@ -167,10 +168,15 @@ const float SHADE_RIGHT = 0.580144;
 
 const float EPS = 1e-4;
 
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+// Cell-height hash: PCG3D over the integer cell index, so the hash agrees
+// bit-for-bit with the reference engine; the fold keeps negative cells unique.
+float hash12(ivec2 cell) {
+    uvec3 folded = uvec3(
+        uint(cell.x >= 0 ? cell.x * 2 : -cell.x * 2 + 1),
+        uint(cell.y >= 0 ? cell.y * 2 : -cell.y * 2 + 1),
+        0u
+    );
+    return float(nm_pcg3d(folded).x) / float(0xffffffffu);
 }
 
 float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
@@ -197,7 +203,7 @@ vec4 cellAvgColor3x3(vec2 centerPx) {
 
 float cellHeight(vec2 cellC, vec2 cellIdxF) {
 #if DEPTH_SOURCE==1
-    return hash12(cellIdxF);
+    return hash12(ivec2(cellIdxF));
 #else
     return lum(cellAvgColor3x3(cellC).rgb);
 #endif

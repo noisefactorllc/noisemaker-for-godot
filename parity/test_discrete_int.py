@@ -464,20 +464,30 @@ class DiscreteIntTests(unittest.TestCase):
 
             const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
 
-            func _zoom_graph(src: String, min_val: int = 1) -> Dictionary:
+            func _zoom_graph(src: String, min_val: int = 1, max_val: int = 2048) -> Dictionary:
                 return {"passes": [{
                     "uniforms": {"zoom": {
                         "_ast": {"type": "Func", "src": src},
                     }},
-                    "uniformSpecs": {"zoom": {"type": "int", "min": min_val, "max": 2048}},
+                    "uniformSpecs": {"zoom": {"type": "int", "min": min_val, "max": max_val}},
                     "scopedParams": {"zoom": "zoom_node_0"},
+                }]}
+
+            func _statesize_graph(src: String, min_val: int = 16) -> Dictionary:
+                return {"passes": [{
+                    "uniforms": {"stateSize": {
+                        "_ast": {"type": "Func", "src": src},
+                    }},
+                    "uniformSpecs": {"stateSize": {"type": "int", "min": min_val, "max": 2048}},
+                    "scopedParams": {"stateSize": "state_node_0"},
                 }]}
 
             func _init() -> void:
                 var backend := Backend.new()
 
                 # A non-finite result raises an error and stays unresolved
-                # (reference RangeError).
+                # (reference RangeError). Both NaN and the infinities are
+                # non-finite.
                 var bad := _zoom_graph("0.0/0.0")
                 backend._resolve_graph_texture_size_functions(bad)
                 if backend.last_resolve_error.is_empty():
@@ -487,13 +497,59 @@ class DiscreteIntTests(unittest.TestCase):
                 if not (bad_uniform is Dictionary):
                     print("FAIL non-finite zoom replaced the wrapper: ", bad_uniform)
                     quit(1); return
+                var inf := _zoom_graph("1.0/0.0")
+                backend._resolve_graph_texture_size_functions(inf)
+                if backend.last_resolve_error.is_empty():
+                    print("FAIL infinite zoom raised no error")
+                    quit(1); return
+                var inf_uniform = inf["passes"][0]["uniforms"]["zoom"]
+                if not (inf_uniform is Dictionary):
+                    print("FAIL infinite zoom replaced the wrapper: ", inf_uniform)
+                    quit(1); return
 
                 # The result is coerced into the parameter's min and max
                 # (reference coerceDiscreteInt with the spec's bounds).
                 var small := _zoom_graph("4", 16)
                 backend._resolve_graph_texture_size_functions(small)
                 if small["passes"][0]["uniforms"]["zoom"] != 16:
-                    print("FAIL zoom 4 did not clamp to min 1: ", small["passes"][0]["uniforms"]["zoom"])
+                    print("FAIL zoom 4 did not clamp to min 16: ", small["passes"][0]["uniforms"]["zoom"])
+                    quit(1); return
+
+                # stateSize is in the same scope list: its function result
+                # coerces into the parameter's bounds identically.
+                var state_small := _statesize_graph("4")
+                backend._resolve_graph_texture_size_functions(state_small)
+                if state_small["passes"][0]["uniforms"]["stateSize"] != 16:
+                    print("FAIL stateSize 4 did not clamp to min 16: ", state_small["passes"][0]["uniforms"]["stateSize"])
+                    quit(1); return
+
+                # The max side clamps too: a result above the spec's max
+                # resolves to the max, as the reference coerces into bounds.
+                var large := _zoom_graph("9999", 1)
+                backend._resolve_graph_texture_size_functions(large)
+                if large["passes"][0]["uniforms"]["zoom"] != 2048:
+                    print("FAIL zoom 9999 did not clamp to max 2048: ", large["passes"][0]["uniforms"]["zoom"])
+                    quit(1); return
+
+                # With bounds inside the exact range, the reference clamps
+                # first (validateClampedResult), so a huge value resolves to
+                # the bound. The raise fires only when no valid bound
+                # contains the result: a spec max at or beyond 2^24 is not a
+                # valid bound, the value stays unclamped and the magnitude
+                # error raises (reference coerceDiscreteInt).
+                var bounded := _zoom_graph("20000000", 1)
+                backend._resolve_graph_texture_size_functions(bounded)
+                if bounded["passes"][0]["uniforms"]["zoom"] != 2048:
+                    print("FAIL zoom 20000000 did not clamp to max 2048: ", bounded["passes"][0]["uniforms"]["zoom"])
+                    quit(1); return
+                var huge := _zoom_graph("20000000", 1, 16777216)
+                backend._resolve_graph_texture_size_functions(huge)
+                if backend.last_resolve_error.is_empty():
+                    print("FAIL zoom 20000000 with an invalid max bound raised no magnitude error")
+                    quit(1); return
+                var huge_uniform = huge["passes"][0]["uniforms"]["zoom"]
+                if not (huge_uniform is Dictionary):
+                    print("FAIL zoom 20000000 replaced the wrapper: ", huge_uniform)
                     quit(1); return
 
                 # One evaluation per allocation: a later frame's time does not

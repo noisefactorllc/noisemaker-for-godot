@@ -62,24 +62,35 @@ layout(location = 0) out vec4 fragColor;
 #endif
 const int MAX_TAPS = 24;
 
-// hash - hash / jitter.
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+#include "shared/hash.glsl"
+
+// Salted lattice hashes: PCG3D over the integer cell with a per-tap salt
+// folded in as exact f32 bits, so the hash agrees bit-for-bit with the
+// reference engine; the fold keeps negative cells unique.
+float hash12(ivec2 cell, uint salt) {
+    uvec3 folded = uvec3(
+        uint(abs(cell.x)) * 2u + uint(cell.x < 0),
+        uint(abs(cell.y)) * 2u + uint(cell.y < 0),
+        salt
+    );
+    return nm_hash_to_unorm(nm_pcg3d(folded).x);
 }
 
 float valueNoise2(vec2 p) {
-    vec2 i = floor(p);
+    ivec2 i = ivec2(floor(p));
     vec2 f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
-               mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0)), u.x), u.y);
+    return mix(mix(hash12(i, 0u), hash12(i + ivec2(1, 0), 0u), u.x),
+               mix(hash12(i + ivec2(0, 1), 0u), hash12(i + ivec2(1, 1), 0u), u.x), u.y);
 }
-vec2 hash22(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.xx + p3.yz) * p3.zy);
+vec2 hash22(ivec2 cell, uint salt) {
+    uvec3 folded = uvec3(
+        uint(abs(cell.x)) * 2u + uint(cell.x < 0),
+        uint(abs(cell.y)) * 2u + uint(cell.y < 0),
+        salt
+    );
+    uvec3 hashed = nm_pcg3d(folded);
+    return vec2(nm_hash_to_unorm(hashed.y), nm_hash_to_unorm(hashed.z));
 }
 
 // luminance - luminance.
@@ -136,16 +147,16 @@ vec4 brushStrokeField(vec2 uv, vec2 gc, vec2 dirUnit, float runBase) {
     for (int cy = -1; cy <= 1; cy++) {
         for (int cx = -1; cx <= 1; cx++) {
             vec2 cell = baseCell + vec2(float(cx), float(cy));
-            vec2 jitter = hash22(cell + 17.3) - 0.5;
+            vec2 jitter = hash22(ivec2(cell), floatBitsToUint(17.3)) - 0.5;
             vec2 center = (cell + 0.5 + jitter * vec2(0.56, 0.40)) * spacing;
             vec2 delta = oriented - center;
-            float angle = (hash12(cell + 29.1) - 0.5) * 0.34;
+            float angle = (hash12(ivec2(cell), floatBitsToUint(29.1)) - 0.5) * 0.34;
             float co = cos(angle);
             float si = sin(angle);
             vec2 local = vec2(co * delta.x + si * delta.y,
                               -si * delta.x + co * delta.y);
-            float halfLength = runBase * (0.35 + 0.18 * hash12(cell + 43.7));
-            float halfWidth = 1.4 + 1.2 * hash12(cell + 71.9);
+            float halfLength = runBase * (0.35 + 0.18 * hash12(ivec2(cell), floatBitsToUint(43.7)));
+            float halfWidth = 1.4 + 1.2 * hash12(ivec2(cell), floatBitsToUint(71.9));
             float capsule = length(vec2(max(abs(local.x) - halfLength, 0.0), local.y)) - halfWidth;
             // Capsule distance is measured in output pixels. A fixed pixel-space
             // transition avoids derivative spikes when the 3x3 candidate
@@ -153,7 +164,7 @@ vec4 brushStrokeField(vec2 uv, vec2 gc, vec2 dirUnit, float runBase) {
             float aa = 1.35;
             float body = 1.0 - smoothstep(-aa, aa, capsule);
             float bristle = 0.78 + 0.22 * (0.5 + 0.5 *
-                sin(local.y * 5.2 + hash12(cell + 97.3) * 6.2831853));
+                sin(local.y * 5.2 + hash12(ivec2(cell), floatBitsToUint(97.3)) * 6.2831853));
             float mark = body * bristle;
             vec2 centerGlobal = dirUnit * center.x + across * center.y;
             vec2 centerUV = uv + (centerGlobal - gc) / resolution;
@@ -168,11 +179,12 @@ vec4 brushStrokeField(vec2 uv, vec2 gc, vec2 dirUnit, float runBase) {
     return vec4(pigment, clamp(field, 0.0, 1.0));
 }
 
-vec2 sprayJitter(vec2 gc, float tap) {
-    vec2 p = gc / 7.0;
+vec2 sprayJitter(ivec2 cell, int tap) {
+    vec2 p = vec2(cell) / 7.0;
+    float ft = float(tap);
     return vec2(
-        valueNoise2(p + vec2(tap * 0.73, 7.0)),
-        valueNoise2(p + vec2(11.0, tap * 0.79) + 37.1)
+        valueNoise2(p + vec2(ft * 0.73, 7.0)),
+        valueNoise2(p + vec2(11.0, ft * 0.79) + 37.1)
     ) - 0.5;
 }
 
@@ -225,8 +237,8 @@ vec4 smear(vec2 uv, vec2 gc, vec2 dirUnit, float L, float jitterPx) {
         vec2 jp = vec2(0.0);
         vec2 jn = vec2(0.0);
         if (jitterPx > 0.0) {
-            jp = sprayJitter(gc, fi) * jitterPx;
-            jn = sprayJitter(gc + 31.7, -fi) * jitterPx;
+            jp = sprayJitter(ivec2(floor(gc)), i) * jitterPx;
+            jn = sprayJitter(ivec2(floor(gc + 31.7)), -i) * jitterPx;
         }
         vec2 sampP = uv + (dirUnit * fi) * px + jp * px;
         vec2 sampN = uv - (dirUnit * fi) * px + jn * px;
@@ -302,12 +314,7 @@ void main() {
     // angle; only applied in shadows.
     vec2 grad = lumGradient(uv);
     float gradMag = length(grad);
-    float gradientAngle = grad.x > 0.0
-        ? atan(grad.y / grad.x)
-        : (grad.x < 0.0
-            ? atan(grad.y / grad.x) + (grad.y >= 0.0 ? 3.14159265359 : -3.14159265359)
-            : atan(grad.y, grad.x));
-    float edgeAngle = (gradMag > 1e-5) ? (degrees(gradientAngle) + 90.0) : 45.0;
+    float edgeAngle = (gradMag > 1e-5) ? (degrees(atan(grad.y, grad.x)) + 90.0) : 45.0;
     vec2 dir = rotate2D(vec2(1.0, 0.0), edgeAngle);
     float L = runBase * strokeVariation(gc, dir, runBase);
     vec4 layer = brushStrokeField(uv, gc, dir, runBase);

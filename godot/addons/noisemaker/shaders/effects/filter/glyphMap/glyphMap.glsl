@@ -10,27 +10,18 @@ layout(location = 0) out vec4 fragColor;
  * Converts image to ASCII/glyph art using hardcoded 5x7 glyph bitmaps
  * ordered by density. Each cell maps input brightness to a glyph.
  */
-// PCG PRNG
-uvec3 pcg(uvec3 v) {
-    v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v ^= v >> 16u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    return v;
-}
+#include "shared/hash.glsl"
 
-// Hash for glyph variant selection per cell
-float hash(vec2 p) {
-    uvec3 v = pcg(uvec3(
-        uint(p.x >= 0.0 ? p.x * 2.0 : -p.x * 2.0 + 1.0),
-        uint(p.y >= 0.0 ? p.y * 2.0 : -p.y * 2.0 + 1.0),
-        0u
-    ));
-    return float(v.x) / float(0xffffffffu);
+// Glyph variant hash per cell: PCG3D over the integer cell index and
+// seed, so the hash agrees bit-for-bit with the reference engine; the
+// fold keeps negative cells unique.
+float hash(ivec2 cell, int seedValue) {
+    uvec3 folded = uvec3(
+        uint(cell.x >= 0 ? cell.x * 2 : -cell.x * 2 + 1),
+        uint(cell.y >= 0 ? cell.y * 2 : -cell.y * 2 + 1),
+        uint(seedValue >= 0 ? seedValue * 2 : -seedValue * 2 + 1)
+    );
+    return float(nm_pcg3d(folded).x) / float(0xffffffffu);
 }
 
 // 16 glyphs encoded as 5x7 bitmaps (35 bits packed into int array)
@@ -326,7 +317,7 @@ void main() {
     int glyphIdx = int(floor(luma * float(GLYPH_COUNT)));
     glyphIdx = clamp(glyphIdx, 0, GLYPH_COUNT - 1);
 
-    float cellHash = hash(cellIndex + float(int(seed)) * 0.37);
+    float cellHash = hash(ivec2(cellIndex), int(seed));
     int variant = int(floor(cellHash * 3.0));
 
     if (variant == 1 && glyphIdx > 0 && glyphIdx < GLYPH_COUNT - 1) {

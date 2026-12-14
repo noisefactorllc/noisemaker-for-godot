@@ -309,7 +309,14 @@ func _defines_for_pass(p: Dictionary, programs: Dictionary) -> Dictionary:
 				continue
 			var key: String = seg.substr(0, idx)
 			var val: String = seg.substr(idx + 1)
-			out[key] = int(val) if _INT_TEXT.search(val) != null else val
+			if _INT_TEXT.search(val) != null:
+				out[key] = int(val)
+			elif val.is_valid_float() and is_equal_approx(float(int(val)), float(val)):
+				# An integral float suffix ("3.0") names the same variant as the
+				# integer define the shader actually receives.
+				out[key] = int(float(val))
+			else:
+				out[key] = val
 	return out
 
 func _normalize_pass(p: Dictionary, programs: Dictionary, define_map: Dictionary) -> Dictionary:

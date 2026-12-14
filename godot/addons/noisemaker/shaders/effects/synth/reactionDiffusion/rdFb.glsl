@@ -16,6 +16,7 @@ layout(set = 0, binding = 1) uniform sampler2D bufTex;
 layout(set = 0, binding = 2) uniform sampler2D inputTex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 frag;
+#include "shared/hash.glsl"
 
 // 9-tap Laplacian (fixed 1px neighbourhood; reference GLSL weights). NEAREST + texel-
 // offset coords fetch exact neighbour texels (no interpolation).
@@ -67,7 +68,7 @@ void main() {
 		// A=1 everywhere, B=1 at sparse random sites.
 		a = 1.0;
 		b = 0.0;
-		if (hash(gl_FragCoord.xy + vec2(seed, seed)) > 0.99) {
+		if (nm_hash_to_unorm(nm_cell_hash2(ivec2(gl_FragCoord.xy), nm_seed_u32(int(seed)))) > 0.99) {
 			b = 1.0;
 		}
 		frag = vec4(a, b, 0.0, 1.0);

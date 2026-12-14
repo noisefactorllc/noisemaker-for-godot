@@ -200,6 +200,20 @@ render_bound_ms () { # prints the milliseconds a render may still use
   if [ "$remaining" -lt 30000 ]; then remaining=0; fi
   echo "$remaining"
 }
+# A set NM_REFERENCE_ROOT must carry the pinned reference tree: routeProgram
+# imports the migration and pragma modules from it, and the mint harness runs
+# from it. A runner whose variable points at an incomplete or foreign
+# directory would die later inside an ESM import with no named cause, so
+# fail closed to the self-provisioned pin-clone below instead.
+if [ -n "${NM_REFERENCE_ROOT:-}" ]; then
+  for ref_file in shaders/src/lang/migration.js shaders/src/runtime/shaders-pragma.js vendor/shade-mcp/harness/index.js; do
+    if [ ! -f "$NM_REFERENCE_ROOT/$ref_file" ]; then
+      diag "parity-summary: NM_REFERENCE_ROOT ($NM_REFERENCE_ROOT) lacks $ref_file; ignoring it and pin-cloning the reference"
+      unset NM_REFERENCE_ROOT
+      break
+    fi
+  done
+fi
 if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   # Acquire the reference cache swap lock, or fail named. The lock file
   # records the holder's pid: a live holder blocks the swap as before, and a
@@ -231,7 +245,7 @@ if [ -z "${NM_REFERENCE_ROOT:-}" ]; then
   # HEAD AND a clean tree — a dirty or tampered cache is re-cloned, never
   # trusted. The swap is locked so concurrent invocations cannot move the
   # cache out from under each other.
-  PIN=50d8877f11a9870994274e0213eebb9b06729733
+  PIN=d0a9fb9728ec5af85692a6932cb9f3069e9c0a0e
   CACHE="${PARITY_REFERENCE_CACHE:-${TMPDIR:-/tmp}/noisemaker-reference}"
   export NM_REFERENCE_ROOT="$CACHE"
   usable=0

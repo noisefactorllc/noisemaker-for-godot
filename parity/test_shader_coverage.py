@@ -76,18 +76,16 @@ SHADER_ROOT = ADDON / "shaders"
 
 PRNG_FOLD_SOURCES = (
     "include/nm_core.glsl",
-    "effects/filter/corrupt/corrupt.glsl",
+    "shared/hash.glsl",
     "effects/filter/lensWarp/lensWarp.glsl",
-    "effects/filter/warp/warp.glsl",
     "effects/mixer/cellSplit/cellSplit.glsl",
     "effects/synth/cell/cell.glsl",
     "effects/synth/gabor/gabor.glsl",
     "effects/synth/gradient/gradient.glsl",
-    "effects/synth/perlin/perlin.glsl",
     "effects/synth/shape/shape.glsl",
 )
 
-PRNG_BODY = re.compile(r"\bvec3 prng\s*\([^)]*\)\s*\{")
+PRNG_BODY = re.compile(r"\b(?:vec3 prng|uvec3 nm_pcg3d)\s*\([^)]*\)\s*\{")
 
 
 def prng_branched_sign_folds():

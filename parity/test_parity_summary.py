@@ -202,6 +202,17 @@ class ParitySummaryFreshArtifactTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for directory in ("scripts", "parity/programs", "parity/out", "bin"):
             (self.root / directory).mkdir(parents=True)
+        # A prepared reference root must carry the paths scripts/parity-summary
+        # validates (the route imports and the mint harness); touch them so the
+        # fixture mirrors a real checkout and never falls back to the cache.
+        reference = self.root / "reference"
+        for ref_dir in ("shaders/src/lang", "shaders/src/runtime",
+                        "vendor/shade-mcp/harness"):
+            (reference / ref_dir).mkdir(parents=True, exist_ok=True)
+        for ref_file in ("shaders/src/lang/migration.js",
+                         "shaders/src/runtime/shaders-pragma.js",
+                         "vendor/shade-mcp/harness/index.js"):
+            (reference / ref_file).touch()
         shutil.copy2(SCRIPT, self.root / "scripts/parity-summary")
         for manifest in ("ledger.json", "refusal-cases.json"):
             shutil.copy2(ROOT / "parity" / manifest, self.root / "parity" / manifest)

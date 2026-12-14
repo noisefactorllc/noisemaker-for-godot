@@ -17,10 +17,18 @@ layout(location = 0) out vec4 fragColor;
  */
 const int N = 32;
 
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+#include "shared/hash.glsl"
+
+// Tap-comb jitter hash: PCG3D over the integer global pixel cell, so
+// the hash agrees bit-for-bit with the reference engine; the fold keeps
+// negative cells unique.
+float hash12(ivec2 cell) {
+    uvec3 folded = uvec3(
+        uint(cell.x >= 0 ? cell.x * 2 : -cell.x * 2 + 1),
+        uint(cell.y >= 0 ? cell.y * 2 : -cell.y * 2 + 1),
+        0u
+    );
+    return nm_hash_to_unorm(nm_pcg3d(folded).x);
 }
 
 // Rotate uv around center by angle, aspect-corrected exactly as
@@ -50,7 +58,7 @@ void main() {
     // Mirror-invariant global coordinates, continuous across tiled renders.
     vec2 jitterCoord = vec2(globalCoord.x,
         abs(globalCoord.y - fullResolution.y * 0.5));
-    float jitter = (hash12(jitterCoord) - 0.5) * angularStep;
+    float jitter = (hash12(ivec2(floor(jitterCoord))) - 0.5) * angularStep;
 
     vec4 sum = vec4(0.0);
     for (int i = 0; i < N; i++) {

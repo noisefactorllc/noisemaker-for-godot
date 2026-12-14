@@ -14,21 +14,16 @@
 layout(set = 0, binding = 1) uniform sampler2D inputTex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 frag;
+#include "shared/hash.glsl"
 
 const int N = 32;
-
-float hash12(vec2 p) {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
-}
 
 void main() {
 	vec2 texSize = vec2(textureSize(inputTex, 0));
 	vec2 dir = vec2(cos(radians(angle)), sin(radians(angle)));
 
 	float tapStep = blurDistance / float(N - 1);
-	float jitter = (hash12(gl_FragCoord.xy) - 0.5) * tapStep;
+	float jitter = (nm_hash_to_unorm(nm_cell_hash2(nm_lattice_ivec2(gl_FragCoord.xy + tileOffset), 0u)) - 0.5) * tapStep;
 
 	vec4 sum = vec4(0.0);
 	for (int i = 0; i < N; i++) {

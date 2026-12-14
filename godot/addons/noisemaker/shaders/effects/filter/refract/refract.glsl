@@ -108,11 +108,9 @@ vec3 blend_colors(vec4 color1, vec4 color2) {
 		middle = min(color1 + color2, vec4(1.0));
 	} else if (blendMode == 2) {
 		// color burn
-		if (vec4_eq(color2, vec4(0.0))) {
-			middle = color2;
-		} else {
-			middle = max((1.0 - ((1.0 - color1) / color2)), vec4(0.0));
-		}
+		bvec4 zeroMask = equal(color2, vec4(0.0));
+		vec4 safeDenom = mix(color2, vec4(1.0), zeroMask);
+		middle = mix(max((1.0 - ((1.0 - color1) / safeDenom)), vec4(0.0)), vec4(0.0), zeroMask);
 	} else if (blendMode == 3) {
 		// color dodge
 		if (vec4_eq(color2, vec4(1.0))) {
