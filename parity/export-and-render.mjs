@@ -484,11 +484,26 @@ async function main () {
       // The pinned port was listening; the browser itself failed. Retry once
       // on the same port: teardown releases the server even when the browser
       // never started, and a fresh launch is the only repair a port change
-      // cannot provide.
+      // cannot provide. When the retry fails too, surface the page's own
+      // console/errors from both attempts: a failed demo boot (for example a
+      // missing WebGL2 context) shows up here, not in the Playwright timeout.
       nout(`[parity] browser setup failed on the pinned viewer port ${pinnedViewerPort} (${String(err).split('\n')[0]}), retrying once on the same port\n`)
       try { await session.teardown() } catch {}
+      const dumpPageConsole = (s) => {
+        const messages = ((s && s.consoleMessages) || [])
+          .map((m) => `${m.type}: ${m.text}`).slice(0, 20)
+        if (messages.length) {
+          nout('[parity] page console during failed boot:\n' +
+            messages.map((m) => '  ' + m).join('\n') + '\n')
+        }
+      }
       session = new BrowserSession({ backend: opts.backend })
-      await session.setup()
+      try {
+        await session.setup()
+      } catch (retryErr) {
+        dumpPageConsole(session)
+        throw retryErr
+      }
     } else {
       // Surface the page's own console/errors: a failed demo boot (for example
       // a denied network fetch during startup) shows up here, not in the
