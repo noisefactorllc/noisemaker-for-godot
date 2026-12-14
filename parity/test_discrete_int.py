@@ -404,6 +404,31 @@ class DiscreteIntTests(unittest.TestCase):
 
                 var backend := Backend.new()
                 backend.apply_legacy_edition(graph)
+
+                # GAP-048: allocation-time resolution evaluates the function
+                # once into the emitter's uniforms and every pass scoped to it.
+                backend._resolve_graph_texture_size_functions(graph)
+                var scoped_name := str(emitter["scopedParams"]["stateSize"])
+                if emitter["uniforms"].get("stateSize") != 128 \
+                        or emitter["uniforms"].get(scoped_name) != 128:
+                    print("FAIL emitter stateSize not evaluated at allocation: ",
+                        emitter["uniforms"].get("stateSize"), " ",
+                        emitter["uniforms"].get(scoped_name))
+                    quit(1); return
+                for p in consumers:
+                    if p["uniforms"].get(scoped_name) != 128:
+                        print("FAIL consumer ", p.get("program"),
+                            " did not inherit the evaluated stateSize: ",
+                            p["uniforms"].get(scoped_name))
+                        quit(1); return
+                    if bool(p.get("inheritsStateSize", false)) \
+                            and p["uniforms"].has("stateSize") \
+                            and p["uniforms"].get("stateSize") != 128:
+                        print("FAIL inheriting consumer ", p.get("program"),
+                            " kept a stale unscoped stateSize: ",
+                            p["uniforms"].get("stateSize"))
+                        quit(1); return
+
                 var check_passes: Array = [emitter]
                 check_passes.append_array(consumers)
                 for p in check_passes:
@@ -411,8 +436,8 @@ class DiscreteIntTests(unittest.TestCase):
                     if not backend.last_resolve_error.is_empty():
                         print("FAIL resolve error on ", p.get("program"), ": ", backend.last_resolve_error)
                         quit(1); return
-                    if resolved.get("stateSize") != authored:
-                        print("FAIL stateSize evaluated on ", p.get("program"), ": ", resolved.get("stateSize"))
+                    if resolved.get("stateSize") != 128:
+                        print("FAIL stateSize not evaluated on ", p.get("program"), ": ", resolved.get("stateSize"))
                         quit(1); return
                     var layout := {"stateSize": {"slot": 0, "components": "x"}}
                     var globals := {"stateSize": {"type": "int", "default": 64, "min": 16, "max": 2048, "uniform": "stateSize"}}
@@ -422,8 +447,8 @@ class DiscreteIntTests(unittest.TestCase):
                         quit(1); return
 
                 var merged := backend._merge_uniforms(graph)
-                if merged.get("stateSize") != authored:
-                    print("FAIL _merge_uniforms evaluated stateSize: ", merged.get("stateSize"))
+                if merged.get("stateSize") != 128:
+                    print("FAIL _merge_uniforms stateSize not evaluated: ", merged.get("stateSize"))
                     quit(1); return
 
                 print("ALLOCATION_DIMENSION_SCOPE: PASS")
@@ -432,6 +457,77 @@ class DiscreteIntTests(unittest.TestCase):
         res = self._run_godot_script(script)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("ALLOCATION_DIMENSION_SCOPE: PASS", res.stdout)
+
+    def test_texture_size_function_resolution_raises_clamps_and_evaluates_once(self):
+        script = """
+            extends SceneTree
+
+            const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
+
+            func _zoom_graph(src: String, min_val: int = 1) -> Dictionary:
+                return {"passes": [{
+                    "uniforms": {"zoom": {
+                        "_ast": {"type": "Func", "src": src},
+                    }},
+                    "uniformSpecs": {"zoom": {"type": "int", "min": min_val, "max": 2048}},
+                    "scopedParams": {"zoom": "zoom_node_0"},
+                }]}
+
+            func _init() -> void:
+                var backend := Backend.new()
+
+                # A non-finite result raises an error and stays unresolved
+                # (reference RangeError).
+                var bad := _zoom_graph("0.0/0.0")
+                backend._resolve_graph_texture_size_functions(bad)
+                if backend.last_resolve_error.is_empty():
+                    print("FAIL non-finite zoom raised no error")
+                    quit(1); return
+                var bad_uniform = bad["passes"][0]["uniforms"]["zoom"]
+                if not (bad_uniform is Dictionary):
+                    print("FAIL non-finite zoom replaced the wrapper: ", bad_uniform)
+                    quit(1); return
+
+                # The result is coerced into the parameter's min and max
+                # (reference coerceDiscreteInt with the spec's bounds).
+                var small := _zoom_graph("4", 16)
+                backend._resolve_graph_texture_size_functions(small)
+                if small["passes"][0]["uniforms"]["zoom"] != 16:
+                    print("FAIL zoom 4 did not clamp to min 1: ", small["passes"][0]["uniforms"]["zoom"])
+                    quit(1); return
+
+                # One evaluation per allocation: a later frame's time does not
+                # re-evaluate the resolved integer; the next allocation that
+                # re-authors the function does.
+                var timed := _zoom_graph("time * 8")
+                backend._time = 0.25
+                backend._resolve_graph_texture_size_functions(timed)
+                var pass_data: Dictionary = timed["passes"][0]
+                if pass_data["uniforms"]["zoom"] != 2:
+                    print("FAIL zoom(floor(time * 8)) at t=0.25: ", pass_data["uniforms"]["zoom"])
+                    quit(1); return
+                backend._time = 0.75
+                var per_frame := backend.resolve_pass_uniforms(pass_data)
+                if not backend.last_resolve_error.is_empty():
+                    print("FAIL per-frame resolve error: ", backend.last_resolve_error)
+                    quit(1); return
+                if per_frame.get("zoom") != 2:
+                    print("FAIL zoom re-evaluated outside allocation: ", per_frame.get("zoom"))
+                    quit(1); return
+                pass_data["uniforms"]["zoom"] = {
+                    "_ast": {"type": "Func", "src": "time * 8"},
+                }
+                backend._resolve_graph_texture_size_functions(timed)
+                if pass_data["uniforms"]["zoom"] != 6:
+                    print("FAIL zoom did not re-evaluate at the next allocation: ", pass_data["uniforms"]["zoom"])
+                    quit(1); return
+
+                print("TEXTURE_SIZE_FUNCTION_RESOLUTION: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TEXTURE_SIZE_FUNCTION_RESOLUTION: PASS", res.stdout)
 
 
 if __name__ == "__main__":

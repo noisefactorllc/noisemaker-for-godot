@@ -956,6 +956,89 @@ func _current_camera() -> Dictionary:
 		_camera_state = candidate
 	return _camera_state
 
+# Port of reference Pipeline.resolveGraphTextureSizeFunctions (upstream
+# 237813c5): evaluate function-valued integer texture-sizing parameters once
+# at allocation, so the texture dimensions and every pass uniform (including
+# passes that inherit the size) share that single integer. Runs from
+# allocate_textures() before _clamp_graph_volume_sizes() so cold init, resize
+# and graph swap all resolve and clamp before any texture allocates. One
+# scoped name resolves once and is reused by every pass scoped to it. A
+# result that is not finite, or outside the exact f32 integer range, raises
+# an error and leaves that parameter unresolved (reference RangeError).
+func _resolve_graph_texture_size_functions(graph: Dictionary) -> void:
+	var passes: Array = graph.get("passes", [])
+	if passes.is_empty():
+		return
+	var resolved_by_scope: Dictionary = {}
+	for pass_data in passes:
+		if not (pass_data is Dictionary):
+			continue
+		var uniforms: Dictionary = pass_data.get("uniforms", {})
+		var scoped_params = pass_data.get("scopedParams")
+		if uniforms.is_empty() or not (scoped_params is Dictionary) or scoped_params.is_empty():
+			continue
+		var uniform_specs: Dictionary = pass_data.get("uniformSpecs", {})
+		for name in scoped_params:
+			var scoped_name := str(scoped_params[name])
+			if scoped_name.is_empty():
+				continue
+			if str(name) == "volumeSize" and bool(pass_data.get("inheritsVolumeSize", false)):
+				continue
+			if str(name) == "stateSize" and bool(pass_data.get("inheritsStateSize", false)):
+				continue
+			if not uniforms.has(name):
+				continue
+			var value = uniforms[name]
+			var spec = uniform_specs.get(name)
+			if not is_runtime_integer_function(value, spec, graph):
+				continue
+			if resolved_by_scope.has(scoped_name):
+				var resolved = resolved_by_scope[scoped_name]
+				uniforms[name] = resolved
+				uniforms[scoped_name] = resolved
+				continue
+			var eval_res := _evaluate_frame_function(value)
+			if not eval_res["ok"]:
+				last_resolve_error = "Runtime integer function failed: %s" % str(eval_res["error"])
+				push_error(last_resolve_error)
+				continue
+			var raw = eval_res["value"]
+			var spec_dict: Dictionary = spec if spec is Dictionary else {}
+			var coerced := DiscreteInt.coerce_discrete_int(
+				raw, spec_dict.get("min"), spec_dict.get("max"), true)
+			if not coerced["ok"]:
+				last_resolve_error = "Automation value for integer parameter must be finite and within |round(value)| < 2^24 (got %s)" % str(raw)
+				push_error(last_resolve_error)
+				continue
+			uniforms[name] = coerced["value"]
+			uniforms[scoped_name] = coerced["value"]
+			_broadcast_chain_scoped_param(graph, pass_data, str(name), scoped_name)
+			resolved_by_scope[scoped_name] = uniforms[name]
+
+# Port of reference Pipeline.broadcastChainScopedParam for allocation-time
+# texture sizing (upstream 237813c5): push a resolved size to every other
+# pass that carries the scoped uniform, and to the unscoped uniform of the
+# passes that inherit it. Device volume clamping happens later in
+# allocate_textures (_clamp_graph_volume_sizes), where the reference clamps
+# in clampGraphVolumeSizes after resolveGraphTextureSizeFunctions.
+func _broadcast_chain_scoped_param(graph: Dictionary, source_pass: Dictionary,
+		uniform_name: String, scoped_name: String) -> void:
+	var source_uniforms: Dictionary = source_pass.get("uniforms", {})
+	if not source_uniforms.has(uniform_name):
+		return
+	var value = source_uniforms[uniform_name]
+	for other_pass in graph.get("passes", []):
+		if not (other_pass is Dictionary) or other_pass == source_pass:
+			continue
+		var other_uniforms: Dictionary = other_pass.get("uniforms", {})
+		if other_uniforms.is_empty() or not other_uniforms.has(scoped_name):
+			continue
+		other_uniforms[scoped_name] = value
+		if ((uniform_name == "volumeSize" and bool(other_pass.get("inheritsVolumeSize", false))) \
+				or (uniform_name == "stateSize" and bool(other_pass.get("inheritsStateSize", false)))) \
+				and other_uniforms.has(uniform_name):
+			other_uniforms[uniform_name] = value
+
 func allocate_textures(graph: Dictionary) -> void:
 	_apply_graph_state(graph)
 	_set_program_camera(graph.get("camera"))
@@ -963,6 +1046,11 @@ func allocate_textures(graph: Dictionary) -> void:
 	# cleared: after this graph's allocation, everything it leaves behind is
 	# reclaimed (reference swapGraph's pre-swap snapshot, upstream 4478591d).
 	var previous_texture_ids: Dictionary = _active_texture_ids
+	# Resolve function-valued texture-sizing parameters once at allocation
+	# before device volume clamping or any texture dimension reads them
+	# (reference Pipeline.createSurfaces -> resolveGraphTextureSizeFunctions,
+	# upstream 237813c5).
+	_resolve_graph_texture_size_functions(graph)
 	_clamp_graph_volume_sizes(graph, _max_texture_size_2d)
 	_apply_mrt_format_budget(graph, _max_color_bytes_per_sample)
 	_surfaces.clear()
