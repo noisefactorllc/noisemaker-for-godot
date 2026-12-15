@@ -27,6 +27,7 @@ export PYTHONDONTWRITEBYTECODE=1
 # new suite cannot be silently left out.
 ENGINE_FREE=(
 	parity.test_artistic_matrix
+	parity.test_convert_definitions
 	parity.test_expand_acceptance
 	parity.test_export_kit_gate
 	parity.test_export_kit_workflow
