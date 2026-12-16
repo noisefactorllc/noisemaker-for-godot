@@ -2,20 +2,18 @@
 
 The root README and the changelog state which Noisemaker release the addon
 is synced to. scripts/parity-summary pins the reference revision the port
-is bound to, and that revision's release tag is the source for the claim.
-A claim that drifts from the pin release fails here.
-
-The release number exists only as the tag on the pinned commit, so the
-test reads the reference repository's tags with git ls-remote. When the
-tags cannot be read, the test fails instead of skipping.
+is bound to. For an untagged revision the claim names the first release
+that contains it. A failed reference lookup fails the check.
 
 The scan covers the tracked docs that test_doc_count_claims scans, with
 whitespace collapsed so a claim that wraps across lines still matches.
 """
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 REFERENCE_URL = "https://github.com/noisefactorllc/noisemaker"
@@ -51,27 +49,32 @@ def _releases_at(sha, ls_remote_output):
     return found
 
 
-def _newest_release(ls_remote_output):
-    """The newest release version in ls-remote --tags output, or None."""
-    found = set()
-    for line in ls_remote_output.splitlines():
-        parts = line.split("\t")
-        if len(parts) != 2:
-            continue
-        match = re.fullmatch(rf"refs/tags/v({VERSION})(\^\{{\}})?", parts[1])
-        if match:
-            found.add(match.group(1))
-    if not found:
-        return None
-    def key(version):
-        release, _, pre = version.partition("-")
-        numbers = [int(part) for part in release.split(".")]
-        # A prerelease sorts before its own release; prerelease identifiers
-        # compare numerically when they are numeric.
-        pre_key = [int(part) if part.isdigit() else part
-                   for part in pre.split(".") if part] if pre else None
-        return (numbers, pre_key is not None, pre_key or [])
-    return max(found, key=key)
+def _release_key(version):
+    release, _, pre = version.partition("-")
+    # Numeric identifiers sort before text. A final release follows its prereleases.
+    identifiers = tuple((0, int(part)) if part.isdigit() else (1, part)
+                        for part in pre.split(".") if part)
+    return tuple(map(int, release.split("."))), not pre, identifiers
+
+
+def _first_containing_release(pin):
+    # Fetch commit history without trees or blobs. A depth cutoff can hide the pin.
+    with tempfile.TemporaryDirectory() as directory:
+        def git(*args):
+            return subprocess.run(
+                ["git", *args], cwd=directory, capture_output=True, text=True,
+                timeout=120, check=True,
+            ).stdout
+
+        git("init", "--quiet", "--bare", "--initial-branch=main")
+        git("fetch", "--quiet", "--no-tags", "--filter=tree:0", REFERENCE_URL,
+            pin, "refs/tags/v2.*:refs/releases/v2.*")
+        refs = git("for-each-ref", f"--contains={pin}", "--format=%(refname:strip=2)",
+                   "refs/releases/")
+    versions = [ref[1:] for ref in refs.splitlines() if re.fullmatch(rf"v{VERSION}", ref)]
+    if not versions:
+        raise AssertionError(f"no published Noisemaker 2.x release contains parity pin {pin}")
+    return min(versions, key=_release_key)
 
 
 def _pin_release():
@@ -93,17 +96,7 @@ def _pin_release():
             f"the parity pin {pin} resolves to {sorted(releases)} "
             f"release tags; expected exactly one"
         )
-    # Between releases the pin may sit ahead of the newest release tag: the
-    # sync moves the pin to the reference commit the port was ported from
-    # before upstream tags that commit. The claims must still name the newest
-    # release, and must not drift from it while the pin runs ahead.
-    newest = _newest_release(listed.stdout)
-    if newest is None:
-        raise AssertionError(
-            f"the parity pin {pin} resolves to no release tags and the "
-            f"reference publishes none"
-        )
-    return newest
+    return _first_containing_release(pin)
 
 
 def _tracked_docs():
@@ -126,6 +119,29 @@ def _version_claims(paths):
 
 
 class DocVersionClaimTests(unittest.TestCase):
+    def test_untagged_pin_uses_first_containing_release_despite_newer_tags(self):
+        pin = "d" * 40
+        versions = ["2.0.0-pre.8", "2.0.0-pre.9", "2.0.0-pre.10", "2.0.0"]
+        listing = "\n".join(f"{i:040x}\trefs/tags/v{v}" for i, v in enumerate(versions, 1))
+        containing = "v2.0.0\nv2.0.0-pre.10\nv2.0.0-pre.9\n"
+
+        def run(args, **kwargs):
+            if "ls-remote" in args:
+                output = listing
+            elif "for-each-ref" in args:
+                self.assertIn(f"--contains={pin}", args)
+                output = containing
+            else:
+                self.assertTrue("init" in args or "fetch" in args)
+                output = ""
+            return subprocess.CompletedProcess(args, 0, output, "")
+
+        with patch(__name__ + "._pin", return_value=pin), patch.object(subprocess, "run", run):
+            self.assertEqual(_pin_release(), "2.0.0-pre.9")
+            containing = ""
+            with self.assertRaisesRegex(AssertionError, "no published .* release contains"):
+                _pin_release()
+
     def test_release_tags_resolve_peeled_and_lightweight(self):
         sha = "a" * 40
         output = "\n".join([
