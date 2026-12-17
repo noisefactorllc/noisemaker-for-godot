@@ -33,6 +33,9 @@
 # reference itself at the bound revision (see below). Goldens and graphs are
 # minted fresh via parity/export-and-render.mjs on every run at that revision.
 set -uo pipefail
+# The caller may share its browser cache with other projects. Installing this
+# gate's browser must preserve their revisions, including in child installers.
+export PLAYWRIGHT_SKIP_BROWSER_GC=1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Bounds for network and engine steps: a runner whose environment stalls a
 # silent fetch, install or launch burns the engine command's deadline with

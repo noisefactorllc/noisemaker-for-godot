@@ -190,7 +190,9 @@ class ParitySummaryFreshArtifactTests(unittest.TestCase):
         self._executable("bin/node", "#!/bin/sh\n"
                          f'if [ "$1" = -e ]; then exec {shlex.quote(node)} "$@"; fi\n' + """
 case "$1" in
-  *node_modules/playwright/cli.js) exit "${MINT_FAIL:-0}" ;;
+  *node_modules/playwright/cli.js)
+    printf 'BROWSER_SKIP_GC=%s\n' "${PLAYWRIGHT_SKIP_BROWSER_GC:-}"
+    exit "${MINT_FAIL:-0}" ;;
   */parity/export-and-render.mjs) ;;
   *) echo "unexpected fake-node invocation: $*" >&2; exit 2 ;;
 esac
@@ -257,7 +259,7 @@ echo "=== SAMPLES: $name $((run/every))/$((run/every)) pass ==="
         if rm_fail:
             self._executable("bin/rm", "#!/bin/sh\nexit 1\n")
         env = {key: value for key, value in os.environ.items()
-               if key != "NM_ENGINE_DEADLINE_MS"}
+               if key not in ("NM_ENGINE_DEADLINE_MS", "PLAYWRIGHT_SKIP_BROWSER_GC")}
         if engine_deadline_ms is not None:
             env["NM_ENGINE_DEADLINE_MS"] = engine_deadline_ms
         env = {**env,
@@ -420,6 +422,7 @@ echo "=== SAMPLES: $name $((run/every))/$((run/every)) pass ==="
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[REFERENCE] ensuring the playwright chromium build", result.stderr)
+        self.assertIn("BROWSER_SKIP_GC=1\n", result.stdout)
         self.assertIn('PARITY-SUMMARY {"expected":1,"executed":1,"exact":1', result.stdout)
 
     def test_unavailable_playwright_browser_build_blocks_before_mint(self):
