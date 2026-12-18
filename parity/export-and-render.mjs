@@ -234,11 +234,16 @@ playwright.chromium.launch = async function (launchOptions) {
     // of waiting out the harness's full deadline. A silently dropped
     // connection never fails, so the bound must come from here, not from the
     // fetch itself.
+    // The demo page calls handfishModule.initializeTooltips() without a guard,
+    // so the stand-in must still export that entry point: an empty module turns
+    // a denied helper fetch into a page error and the boot never finishes.
+    // Tooltips and toasts never contribute pixels to the minted frame.
+    const fallbackUiModule = 'export function initializeTooltips () {}\n'
     const isCss = url.pathname.endsWith('.css')
     const empty = () => route.fulfill({
       status: 200,
       contentType: isCss ? 'text/css' : 'application/javascript',
-      body: isCss ? '' : 'export {};\n'
+      body: isCss ? '' : fallbackUiModule
     }).catch(() => {})
     return Promise.race([
       route.fetch().then((res) => route.fulfill({ response: res }).catch(() => {}), empty),
