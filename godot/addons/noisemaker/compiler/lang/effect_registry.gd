@@ -296,6 +296,9 @@ func _register_effect(def: Dictionary) -> void:
 				arg["max"] = spec["max"]
 			if spec.has("uniform"):
 				arg["uniform"] = spec["uniform"]
+			# reference: ...(spec.inheritsSeed && { inheritsSeed: true })
+			if spec.get("inheritsSeed") == true:
+				arg["inheritsSeed"] = true
 			if choices != null:
 				arg["choices"] = choices
 			args.append(arg)
