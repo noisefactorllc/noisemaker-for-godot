@@ -453,7 +453,7 @@ PYEOF
     exit 2
   }
 fi
-# The supervisor splits long required runs into bounded shard invocations
+# The test runner splits long required runs into bounded shard invocations
 # (see .nm-test-shards): with the shard variables set, this invocation
 # renders only its own slice of the expected cases, and together the shards
 # cover every case. Without them the whole manifest runs exactly as before.
