@@ -63,7 +63,7 @@ GODOT_WINDOWED=(
 	parity.test_tiled_render
 )
 
-# Focused-test selection: the supervisor passes this candidate's changed paths
+# Focused-test selection: the test runner passes this candidate's changed paths
 # in NM_CHANGED_FILES (one per line). When it is set, run only the suites whose
 # module sources exercise those paths; when unset, run everything as before.
 # If no suite references any changed path, keep the full group so coverage
@@ -116,7 +116,7 @@ fail() {
 	exit 1
 }
 
-# The supervisor splits long required runs into bounded shard invocations
+# The test runner splits long required runs into bounded shard invocations
 # (see .nm-test-shards): with the shard variables set, this invocation runs
 # only its own slice of each suite group, and together the shards cover every
 # suite. The variables are cleared before the suites run, so subprocesses the
