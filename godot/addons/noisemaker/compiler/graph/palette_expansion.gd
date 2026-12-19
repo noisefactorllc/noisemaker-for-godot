@@ -68,7 +68,8 @@ const PALETTES := [
 
 # Expand a 1-based palette index into classicNoisedeck uniforms, or null if out of range (incl <=0).
 static func expand_palette(index):
-	if index <= 0 or index > PALETTES.size():
+	if not (index is int or index is float) or not is_finite(float(index)) \
+			or floorf(float(index)) != float(index) or index <= 0 or index > PALETTES.size():
 		return null
 	var e = PALETTES[index - 1]
 	return {

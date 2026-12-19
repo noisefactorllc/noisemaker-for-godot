@@ -77,6 +77,9 @@ static func _is_letter(c: String) -> bool:
 static func _is_hex(c: String) -> bool:
 	return (c >= "0" and c <= "9") or (c >= "a" and c <= "f") or (c >= "A" and c <= "F")
 
+static func _is_ident_tail(c: String) -> bool:
+	return _is_letter(c) or c == "_"
+
 static func _at(s: String, k: int, n: int) -> String:
 	return s[k] if (k >= 0 and k < n) else _NUL
 
@@ -173,61 +176,68 @@ static func lex(src) -> Array:
 			j = i + 1
 			while j < n and _is_digit(s[j]):
 				j += 1
-			var lexeme := s.substr(i, j - i)
-			var tt := "OUTPUT_REF" if ch == "o" else "SOURCE_REF"
-			var is_member_segment := tokens.size() > 0 and (tokens[tokens.size() - 1] as Token).type == "DOT"
-			if tt == "OUTPUT_REF" and not is_member_segment and not (lexeme.length() == 2 and lexeme[1] >= "0" and lexeme[1] <= "7"):
-				return _fail("L004", "Output surface reference '%s' is out of range; expected o0-o7 at line %d col %d" % [lexeme, start_line, start_col], i, j, s, tokens)
-			_add(tokens, s, anchor_state, tt, lexeme, start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				var lexeme := s.substr(i, j - i)
+				var tt := "OUTPUT_REF" if ch == "o" else "SOURCE_REF"
+				var is_member_segment := tokens.size() > 0 and (tokens[tokens.size() - 1] as Token).type == "DOT"
+				if tt == "OUTPUT_REF" and not is_member_segment and not (lexeme.length() == 2 and lexeme[1] >= "0" and lexeme[1] <= "7"):
+					return _fail("L004", "Output surface reference '%s' is out of range; expected o0-o7 at line %d col %d" % [lexeme, start_line, start_col], i, j, s, tokens)
+				_add(tokens, s, anchor_state, tt, lexeme, start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# vol reference (vol + digit) — tested BEFORE vel
 		if ch == "v" and _at(s, i + 1, n) == "o" and _at(s, i + 2, n) == "l" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "VOL_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "VOL_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# geo reference (geo + digit)
 		if ch == "g" and _at(s, i + 1, n) == "e" and _at(s, i + 2, n) == "o" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "GEO_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "GEO_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# xyz reference (xyz + digit)
 		if ch == "x" and _at(s, i + 1, n) == "y" and _at(s, i + 2, n) == "z" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "XYZ_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "XYZ_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# vel reference (vel + digit) — v disambiguated from vol by 3rd char
 		if ch == "v" and _at(s, i + 1, n) == "e" and _at(s, i + 2, n) == "l" and _is_digit(_at(s, i + 3, n)):
 			j = i + 3
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "VEL_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "VEL_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# rgba reference (rgba + digit)
 		if ch == "r" and _at(s, i + 1, n) == "g" and _at(s, i + 2, n) == "b" and _at(s, i + 3, n) == "a" and _is_digit(_at(s, i + 4, n)):
 			j = i + 4
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "RGBA_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "RGBA_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# mesh reference (mesh + digit)
 		if ch == "m" and _at(s, i + 1, n) == "e" and _at(s, i + 2, n) == "s" and _at(s, i + 3, n) == "h" and _is_digit(_at(s, i + 4, n)):
 			j = i + 4
 			while j < n and _is_digit(s[j]):
 				j += 1
-			_add(tokens, s, anchor_state, "MESH_REF", s.substr(i, j - i), start_line, start_col, i, j)
-			col += j - i; i = j; continue
+			if not _is_ident_tail(_at(s, j, n)):
+				_add(tokens, s, anchor_state, "MESH_REF", s.substr(i, j - i), start_line, start_col, i, j)
+				col += j - i; i = j; continue
 
 		# hex color literal (#) — only emit for total length 4/7/9
 		if ch == "#":

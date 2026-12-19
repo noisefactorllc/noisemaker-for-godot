@@ -201,6 +201,10 @@ func _clamp(value, mn, mx):
 func _js_value_string(value) -> String:
 	if value == null:
 		return "undefined"
+	if value is float and not is_finite(value):
+		if is_nan(value):
+			return "NaN"
+		return "Infinity" if value > 0 else "-Infinity"
 	if value is float and is_finite(value) and value == floor(value):
 		return str(int(value))
 	return str(value)
@@ -882,16 +886,24 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 		# Array literal — additive numeric input form.
 		if node is Dictionary and node.get("type") == "ArrayLiteral":
 			var value: Array = []
+			var non_finite := false
 			for el in node.get("elements", []):
 				if el.get("type") == "Number":
-					value.push_back(el.get("value"))
+					if not is_finite(float(el.get("value"))):
+						_push_diag("S002", el, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(el.get("value"))])
+						non_finite = true
+					else:
+						value.push_back(el.get("value"))
 				else:
 					_push_diag("S002", el, "Array element must be a number for '%s' in %s()" % [dname, call.get("name")])
 					value.push_back(0)
-			args[arg_key] = value
-			if arg_sources == null:
-				arg_sources = {}
-			arg_sources[arg_key] = "array"
+			if non_finite:
+				args[arg_key] = (def.get("default").duplicate() if def.get("default") is Array else def.get("default"))
+			else:
+				args[arg_key] = value
+				if arg_sources == null:
+					arg_sources = {}
+				arg_sources[arg_key] = "array"
 			i += 1
 			continue
 
@@ -899,20 +911,26 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 		if dtype == "surface":
 			_resolve_surface_arg(node, def, args, arg_key, call, chain, states, write_name)
 		elif node is Dictionary and node.get("type") == "Call" and node.get("args") is Array \
-				and node["args"].size() == (2 if node.get("name") == "vec2" else (3 if node.get("name") == "vec3" else 4)) \
-				and ((dtype == "vec2" and node.get("name") == "vec2") \
-					or (dtype == "color" and not node.has("kwargs") and (node.get("name") == "vec3" or node.get("name") == "vec4"))):
-			# vec2(x, y) on a vec2 parameter. Color constructors preserve the
-			# supplied components, independently of the parameter's default
-			# length. Invalid constructor arity takes the branches below.
+				and node["args"].size() == (3 if node.get("name") == "vec3" else 4) \
+				and dtype == "color" and not node.has("kwargs") \
+				and (node.get("name") == "vec3" or node.get("name") == "vec4"):
+			# Color constructors preserve the supplied components, independently
+			# of the parameter's default length. Invalid constructor arity takes
+			# the branches below.
 			var value: Array = []
+			var non_finite := false
 			for a in node["args"]:
 				if a.get("type") == "Number":
-					value.push_back(a.get("value"))
+					if not is_finite(float(a.get("value"))):
+						_push_diag("S002", a, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(a.get("value"))])
+						non_finite = true
+						value.push_back(0)
+					else:
+						value.push_back(a.get("value"))
 				else:
 					_push_diag("S002", a, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
 					value.push_back(0)
-			args[arg_key] = value
+			args[arg_key] = (def.get("default").duplicate() if def.get("default") is Array else def.get("default")) if non_finite else value
 		elif dtype == "color":
 			if node is Dictionary and node.get("type") == "String":
 				_push_diag("S001", node, "String literal not allowed for color parameter '%s'" % [dname])
@@ -923,6 +941,8 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 				if node is Dictionary and node.get("type") != null and node.get("type") != "Ident":
 					_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
 				args[arg_key] = def.get("default")
+		elif dtype == "vec2":
+			args[arg_key] = _resolve_vec2_arg(node, def, dname, call)
 		elif dtype == "vec3":
 			args[arg_key] = _resolve_vecn_arg(node, def, dname, call, "vec3", 3, [0, 0, 0])
 		elif dtype == "vec4":
@@ -1022,18 +1042,52 @@ func _resolve_surface_arg(node, def: Dictionary, args: Dictionary, arg_key, call
 				surf = {"kind": "pipeline", "name": def.get("default")}
 	args[arg_key] = surf
 
+func _resolve_vec2_arg(node, def: Dictionary, dname, call: Dictionary):
+	if node is Dictionary and node.get("type") == "String":
+		_push_diag("S001", node, "String literal not allowed for vec2 parameter '%s'" % [dname])
+		return (def.get("default").duplicate() if def.get("default") is Array else [0, 0])
+	if node is Dictionary and node.get("type") == "Call" and node.get("name") == "vec2" \
+			and not node.has("kwargs") and node.get("args") is Array and node["args"].size() == 2:
+		var value: Array = []
+		var has_non_finite := false
+		for a in node["args"]:
+			if a.get("type") == "Number":
+				if not is_finite(float(a.get("value"))):
+					_push_diag("S002", a, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(a.get("value"))])
+					has_non_finite = true
+				else:
+					value.push_back(a.get("value"))
+			else:
+				_push_diag("S002", a, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
+				value.push_back(0)
+		if has_non_finite:
+			value = (def.get("default").duplicate() if def.get("default") is Array else [0, 0])
+		return value
+	if node is Dictionary and node.get("type") == "Ident" and not STATE_VALUES.has(node.get("name")):
+		_push_diag("S003", node)
+	elif node is Dictionary and node.get("type") != null:
+		_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
+	return (def.get("default").duplicate() if def.get("default") is Array else [0, 0])
+
 func _resolve_vecn_arg(node, def: Dictionary, dname, call: Dictionary, ctor: String, n: int, zero: Array):
 	if node is Dictionary and node.get("type") == "String":
 		_push_diag("S001", node, "String literal not allowed for %s parameter '%s'" % [ctor, dname])
 		return (def.get("default").duplicate() if def.get("default") is Array else zero.duplicate())
 	if node is Dictionary and node.get("type") == "Call" and node.get("name") == ctor and node.get("args") is Array and node["args"].size() == n:
 		var value: Array = []
+		var non_finite := false
 		for a in node["args"]:
 			if a.get("type") == "Number":
-				value.push_back(a.get("value"))
+				if not is_finite(float(a.get("value"))):
+					_push_diag("S002", a, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(a.get("value"))])
+					non_finite = true
+				else:
+					value.push_back(a.get("value"))
 			else:
 				_push_diag("S002", a, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
 				value.push_back(0)
+		if non_finite:
+			return (def.get("default").duplicate() if def.get("default") is Array else zero.duplicate())
 		return value
 	if node is Dictionary and node.get("type") == "Color":
 		return node["value"].slice(0, n)
@@ -1170,10 +1224,22 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 		return def.get("default")
 	if node is Dictionary and (node.get("type") == "Number" or node.get("type") == "Boolean"):
 		var value = (1 if node.get("value") else 0) if node.get("type") == "Boolean" else node.get("value")
-		var clamped = _clamp(value, def.get("min"), def.get("max"))
-		if clamped != value:
-			_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(value), str(clamped)])
-		value = clamped
+		if not is_finite(float(value)):
+			_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(value)])
+			if def.get("defaultFrom"):
+				var ref_key = def.get("defaultFrom")
+				for d in spec.get("args", []):
+					if d.get("name") == def.get("defaultFrom"):
+						ref_key = d.get("name")
+						break
+				value = args[ref_key] if args.has(ref_key) else def.get("default")
+			else:
+				value = def.get("default")
+		else:
+			var clamped = _clamp(value, def.get("min"), def.get("max"))
+			if clamped != value:
+				_push_diag("S002", node, "Argument out of range for '%s' in %s() (got %s, clamped to %s)" % [dname, call.get("name"), str(value), str(clamped)])
+			value = clamped
 		if node.has("_varRef"):
 			value = {"_varRef": node["_varRef"], "value": value}
 		return value
