@@ -1,9 +1,4 @@
 extends SceneTree
-# Exercises the compiler contracts this port took from the reference: surface
-# identifiers that start with a reference prefix, vec2 validation and default
-# cloning, non-finite numeric/vector/color/array fallbacks, and palette index
-# rejection. Emits one DSL_CONTRACTS: JSON line; parity/test_dsl_contracts.py
-# judges it. No reference checkout is needed.
 
 const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
 const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
@@ -39,7 +34,6 @@ func _init() -> void:
 	_reg.load_all()
 	var out := {}
 
-	# 1. Identifiers that begin with a surface-reference prefix stay one IDENT.
 	var names := ["o0_mix", "s1_scale", "s2d", "vol1_thresh", "geo0_scale", "xyz0_pos", "vel0_damp", "rgba0_tint", "mesh0_rot", "o8_val"]
 	var lexed := {}
 	for name in names:
@@ -56,7 +50,6 @@ func _init() -> void:
 		refs[ref] = tokens
 	out["references"] = refs
 
-	# 2. Validator contracts.
 	out["media_omitted"] = _compile(SEARCH + "media().write(o0)\nrender(o0)\n")
 	out["media_vec2"] = _compile(SEARCH + "media(imageSize: vec2(1024, 2048)).write(o0)\nrender(o0)\n")
 	out["media_scalar"] = _compile(SEARCH + "media(imageSize: 5).write(o0)\nrender(o0)\n")
@@ -68,7 +61,6 @@ func _init() -> void:
 	out["vec4_nonfinite"] = _compile(SEARCH + "solid(color: vec4(1 / 0, 0 / 0, 0, 1)).write(o0)\nrender(o0)\n")
 	out["array_nonfinite"] = _compile(SEARCH + "solid(color: [1 / 0, 0 / 0, 0]).write(o0)\nrender(o0)\n")
 
-	# 3. Separate compiles must not share an omitted default array.
 	var first = _compile(SEARCH + "media().write(o0)\nrender(o0)\n")
 	var second = _compile(SEARCH + "media().write(o0)\nrender(o0)\n")
 	var first_size = first.get("args", {}).get("imageSize", [])
@@ -79,7 +71,6 @@ func _init() -> void:
 		"second": second.get("args", {}).get("imageSize"),
 	}
 
-	# 4. Palette expansion rejects non-integer and non-finite indices.
 	var palettes := {}
 	for probe in [{"k": "int", "v": 12}, {"k": "integral_float", "v": 12.0}, {"k": "fraction", "v": 2.5},
 			{"k": "infinite", "v": INF}, {"k": "nan", "v": NAN}, {"k": "zero", "v": 0}, {"k": "negative", "v": -1},

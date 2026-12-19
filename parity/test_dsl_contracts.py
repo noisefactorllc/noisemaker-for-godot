@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Compiler contracts taken from the reference hold without a reference checkout.
-
-Covers the DSL behaviors this port sync changed: surface identifiers that start
-with a reference prefix (o0_mix, s2d, vol1_thresh, o8_val) must lex as one
-IDENT; vec2 parameters must validate their constructor, clone omitted defaults
-and reject malformed values; non-finite numeric, vec2, vec3, vec4, color and
-array values must fall back to finite defaults with an S002 diagnostic; palette
-expansion must reject non-integer and non-finite indices. Runs the port's own
-Godot compiler, so it needs no reference repository and works in exact-source CI.
-
-Changed-path routes: godot/addons/noisemaker/compiler/lang/lexer.gd,
-godot/addons/noisemaker/compiler/lang/validator.gd,
-godot/addons/noisemaker/compiler/graph/palette_expansion.gd.
-"""
-
 import json
 import os
 import shutil
@@ -24,6 +9,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 PROBE = REPO / "parity" / "dsl_contracts_probe.gd"
 MARKER = "DSL_CONTRACTS:"
+TARGETS = (
+    "godot/addons/noisemaker/compiler/lang/lexer.gd",
+    "godot/addons/noisemaker/compiler/lang/validator.gd",
+    "godot/addons/noisemaker/compiler/graph/palette_expansion.gd",
+)
 
 
 def _godot():
@@ -143,6 +133,23 @@ class DslContractTests(unittest.TestCase):
         self.assertEqual("expanded", palettes["integral_float"])
         for key in ("fraction", "infinite", "nan", "zero", "negative", "over"):
             self.assertIsNone(palettes[key], key)
+
+    def test_targeted_modules_report_their_contracts(self):
+        evidence = {
+            "lexer.gd": [
+                name for name, tokens in self.report["identifiers"].items()
+                if [token[0] for token in tokens].count("IDENT") == 1
+            ],
+            "validator.gd": [
+                case for case in ("media_nonfinite", "numeric_nonfinite", "vec3_nonfinite")
+                if [d["code"] for d in self.report[case]["diagnostics"]] == ["S002"]
+            ],
+            "palette_expansion.gd": [
+                key for key, value in self.report["palettes"].items() if value is None
+            ],
+        }
+        for target in TARGETS:
+            self.assertTrue(evidence[target.rsplit("/", 1)[-1]], target)
 
 
 if __name__ == "__main__":
