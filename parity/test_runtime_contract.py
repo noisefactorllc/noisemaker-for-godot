@@ -888,6 +888,58 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("TRIANGLE_COUNT_TEST: PASS", result.stdout)
 
+    # reference pipeline.js getUniforms: with a tile context active,
+    # fullResolution, invFullResolution and the aspect ratio describe the full
+    # image, not the tile canvas. ZERO clears the tile context.
+    def test_tiled_aspect_ratio_uses_full_resolution(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+            const Backend = preload("res://addons/noisemaker/runtime/nm_backend.gd")
+
+            func check(failures: Array, label: String, actual: Array, expected: Array) -> void:
+                if actual.size() != expected.size():
+                    failures.append("%s: size %d != %d" % [label, actual.size(), expected.size()])
+                    return
+                for i in actual.size():
+                    if absf(float(actual[i]) - float(expected[i])) > 1e-9:
+                        failures.append("%s[%d]: %s != %s" % [label, i, actual[i], expected[i]])
+
+            func _init() -> void:
+                var failures := []
+                var backend = Backend.new()
+                backend.screen = Vector2i(256, 256)
+                backend.set_tile_context(Vector2i(512, 256), Vector2.ZERO)
+                # 256x256 tile of a 512x256 full image.
+                check(failures, "tiled fullResolution", backend._engine_value("fullResolution"), [512.0, 256.0])
+                check(failures, "tiled invFullResolution", backend._engine_value("invFullResolution"), [1.0 / 512.0, 1.0 / 256.0])
+                check(failures, "tiled aspectRatio", backend._engine_value("aspectRatio"), [2.0])
+                check(failures, "tiled aspectInv", backend._engine_value("aspectInv"), [0.5])
+                check(failures, "tiled resolution", backend._engine_value("resolution"), [256.0, 256.0])
+                var state: Dictionary = backend._frame_state()
+                check(failures, "tiled frame aspectRatio", [state["aspectRatio"]], [2.0])
+                check(failures, "tiled frame aspectInv", [state["aspectInv"]], [0.5])
+                check(failures, "tiled frame fullResolution", state["fullResolution"], [512.0, 256.0])
+                check(failures, "tiled frame invFullResolution", state["invFullResolution"], [1.0 / 512.0, 1.0 / 256.0])
+                check(failures, "tiled frame resolution", state["resolution"], [256.0, 256.0])
+                # ZERO clears the tile context: aspect follows screen again.
+                backend.screen = Vector2i(256, 128)
+                backend.set_tile_context(Vector2i.ZERO, Vector2.ZERO)
+                check(failures, "untiled fullResolution", backend._engine_value("fullResolution"), [256.0, 128.0])
+                check(failures, "untiled aspectRatio", backend._engine_value("aspectRatio"), [2.0])
+                check(failures, "untiled aspectInv", backend._engine_value("aspectInv"), [0.5])
+                state = backend._frame_state()
+                check(failures, "untiled frame aspectRatio", [state["aspectRatio"]], [2.0])
+                check(failures, "untiled frame aspectInv", [state["aspectInv"]], [0.5])
+                if failures.is_empty():
+                    print("TILED_ASPECT_TEST: PASS")
+                    quit(0)
+                else:
+                    print("TILED_ASPECT_TEST: ", failures)
+                    quit(1)
+        ''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("TILED_ASPECT_TEST: PASS", result.stdout, result.stdout + result.stderr)
+
     def test_synthesized_mat3_uniform_uses_three_std140_columns(self):
         script = """
             extends SceneTree

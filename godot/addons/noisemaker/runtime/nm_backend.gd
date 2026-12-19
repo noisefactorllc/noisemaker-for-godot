@@ -847,7 +847,9 @@ func _apply_graph_state(graph: Dictionary) -> void:
 
 func _frame_state() -> Dictionary:
 	var full := _tile_full_resolution if _tile_full_resolution != Vector2i.ZERO else screen
-	var aspect := float(screen.x) / float(screen.y) if screen.y != 0 else 1.0
+	# Under tiling the aspect ratio follows the full image, like fullResolution
+	# and invFullResolution (reference pipeline.js getUniforms).
+	var aspect := float(full.x) / float(full.y) if full.y != 0 else 1.0
 	var aspect_inv := 1.0 / aspect if aspect != 0.0 else 1.0
 	var inv_w := 1.0 / float(full.x) if full.x != 0 else 1.0
 	var inv_h := 1.0 / float(full.y) if full.y != 0 else 1.0
@@ -2309,31 +2311,28 @@ func _synth_header(layout: Dictionary) -> String:
 	return s
 
 func _engine_value(name: String) -> Array:
+	# Under tiling these globals describe the full image, not the tile canvas
+	# (reference pipeline.js getUniforms): fullResolution, invFullResolution
+	# and the aspect ratio all follow _tile_full_resolution.
+	var full := _tile_full_resolution if _tile_full_resolution != Vector2i.ZERO else screen
 	match name:
 		"resolution":
 			return [float(screen.x), float(screen.y)]
 		"fullResolution":
-			if _tile_full_resolution != Vector2i.ZERO:
-				return [float(_tile_full_resolution.x), float(_tile_full_resolution.y)]
-			return [float(screen.x), float(screen.y)]
+			return [float(full.x), float(full.y)]
 		"tileOffset":
 			return [_tile_offset.x, _tile_offset.y]
 		"time":
 			return [_time]
 		"aspectRatio":
-			return [float(screen.x) / float(screen.y) if screen.y != 0 else 1.0]
+			return [float(full.x) / float(full.y) if full.y != 0 else 1.0]
 		"aspectInv":
-			var aspect_inv := 1.0
-			if screen.y != 0:
-				aspect_inv = 1.0 / (float(screen.x) / float(screen.y))
-			return [aspect_inv]
+			var aspect := float(full.x) / float(full.y) if full.y != 0 else 1.0
+			return [1.0 / aspect if aspect != 0.0 else 1.0]
 		"invFullResolution":
 			# The CPU reciprocal of fullResolution (reference pipeline.js
 			# getUniforms): under tiling fullResolution is the full render
 			# size, not the canvas size.
-			var full := _tile_full_resolution
-			if full == Vector2i.ZERO:
-				full = screen
 			var inv_w := 1.0
 			var inv_h := 1.0
 			if full.x != 0:
