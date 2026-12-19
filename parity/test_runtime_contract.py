@@ -1011,6 +1011,84 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("VIEW_GLOBALS_TEST: PASS", result.stdout, result.stdout + result.stderr)
 
+    # math.js viewUp fallbacks for collinear and zero up, and view-context.js
+    # resolveTile rejection of non-finite tile offsets.
+    def test_view_context_up_fallbacks_and_finite_tile_offsets(self):
+        script = """
+            extends SceneTree
+
+            const ViewContext = preload("res://addons/noisemaker/runtime/view_context.gd")
+
+            func close(a: Array, b: Array) -> bool:
+                if a.size() != b.size():
+                    return false
+                for i in a.size():
+                    var av := float(a[i])
+                    var bv := float(b[i])
+                    if not is_finite(av) or absf(av - bv) > 1e-6 * maxf(1.0, absf(bv)):
+                        return false
+                return true
+
+            func finite_and_nonzero(values: Array) -> bool:
+                var nonzero := false
+                for v in values:
+                    var fv := float(v)
+                    if not is_finite(fv):
+                        return false
+                    if fv != 0.0:
+                        nonzero = true
+                return nonzero
+
+            func _init() -> void:
+                var failures := []
+                var top_expected := [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -5.0, 1.0]
+                var top_look := ViewContext.look_at([0.0, 5.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+                if not close(top_look, top_expected):
+                    failures.append("look_at top: %s" % [top_look])
+                var top_globals: Dictionary = ViewContext.view_globals(
+                    1024, 1024, Vector2.ZERO, Vector2i.ZERO,
+                    {"pos": [0, 5, 0], "target": [0, 0, 0], "up": [0, 1, 0]}
+                )
+                if not close(top_globals["viewMatrix"], top_expected):
+                    failures.append("view_globals top: %s" % [top_globals["viewMatrix"]])
+                if not finite_and_nonzero(top_globals["inverseViewProjection"]):
+                    failures.append("view_globals top invVP: %s" % [top_globals["inverseViewProjection"]])
+                var zero_expected := [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -5.0, 1.0]
+                var zero_look := ViewContext.look_at([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+                if not close(zero_look, zero_expected):
+                    failures.append("look_at zero up: %s" % [zero_look])
+                var zero_globals: Dictionary = ViewContext.view_globals(
+                    1024, 1024, Vector2.ZERO, Vector2i.ZERO, {"up": [0, 0, 0]}
+                )
+                if not close(zero_globals["viewMatrix"], zero_expected):
+                    failures.append("view_globals zero up: %s" % [zero_globals["viewMatrix"]])
+                if not finite_and_nonzero(zero_globals["inverseViewProjection"]):
+                    failures.append("view_globals zero up invVP: %s" % [zero_globals["inverseViewProjection"]])
+                var untiled: Dictionary = ViewContext.view_globals(512, 256, Vector2.ZERO, Vector2i.ZERO)
+                for offset in [Vector2(NAN, 0), Vector2(INF, 0), Vector2(0, NAN), Vector2(0, -INF)]:
+                    var tile := ViewContext.resolve_tile(512, 256, offset, Vector2i(1024, 768))
+                    if not tile.is_empty():
+                        failures.append("resolve_tile %s: %s" % [offset, tile])
+                    var globals: Dictionary = ViewContext.view_globals(512, 256, offset, Vector2i(1024, 768))
+                    for uniform in ["projectionMatrix", "inverseViewProjection"]:
+                        var values: Array = globals[uniform]
+                        if not close(values, untiled[uniform]):
+                            failures.append("view_globals %s %s: %s" % [offset, uniform, values])
+                        for v in values:
+                            if not is_finite(float(v)):
+                                failures.append("view_globals %s %s non-finite: %s" % [offset, uniform, values])
+                if failures.is_empty():
+                    print("VIEW_CONTEXT_FALLBACK_TEST: PASS")
+                    quit(0)
+                else:
+                    print("VIEW_CONTEXT_FALLBACK_TEST: ", failures)
+                    quit(1)
+        """
+        result = self._run_godot_script(script)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("VIEW_CONTEXT_FALLBACK_TEST: PASS", result.stdout, result.stdout + result.stderr)
+
     def test_lens_warp_packs_inherited_pipeline_speed_without_definition_drift(self):
         script = """
             extends SceneTree

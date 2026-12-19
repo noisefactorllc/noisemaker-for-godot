@@ -57,9 +57,90 @@ static func _normalize3(vx: float, vy: float, vz: float) -> Array:
 		return [sx / length, sy / length, sz / length]
 	return [0.0, 0.0, 0.0]
 
-# linalg.js mat4.lookAt for an up that is given and not along the view axis,
-# which holds for the default camera (math.js viewUp returns it unchanged).
+# math.js viewUp: the up direction the view matrix uses. A zero up stands for
+# +Y. A view that runs exactly along up takes -Z looking down and +Z looking
+# up; when up lies along Z, it takes +Y instead.
+static func _view_up(eye: Array, center: Array, up: Array) -> Array:
+	var e0: float = _f32(float(eye[0]))
+	var e1: float = _f32(float(eye[1]))
+	var e2: float = _f32(float(eye[2]))
+	var c0: float = _f32(float(center[0]))
+	var c1: float = _f32(float(center[1]))
+	var c2: float = _f32(float(center[2]))
+	var u0: float = _f32(float(up[0]))
+	var u1: float = _f32(float(up[1]))
+	var u2: float = _f32(float(up[2]))
+	var f32_valid: bool = is_finite(e0) and is_finite(e1) and is_finite(e2) \
+		and is_finite(c0) and is_finite(c1) and is_finite(c2) \
+		and is_finite(u0) and is_finite(u1) and is_finite(u2)
+	var fx: float
+	var fy: float
+	var fz: float
+	var ux: float
+	var uy: float
+	var uz: float
+	if f32_valid:
+		fx = c0 - e0
+		fy = c1 - e1
+		fz = c2 - e2
+		ux = u0
+		uy = u1
+		uz = u2
+	else:
+		fx = float(center[0]) - float(eye[0])
+		fy = float(center[1]) - float(eye[1])
+		fz = float(center[2]) - float(eye[2])
+		if not is_finite(fx) or not is_finite(fy) or not is_finite(fz):
+			var scale: float = max(
+				max(abs(float(eye[0])), max(abs(float(eye[1])), abs(float(eye[2])))),
+				max(abs(float(center[0])), max(abs(float(center[1])), abs(float(center[2]))))
+			)
+			if scale > 0.0 and is_finite(scale):
+				fx = (float(center[0]) / scale) - (float(eye[0]) / scale)
+				fy = (float(center[1]) / scale) - (float(eye[1]) / scale)
+				fz = (float(center[2]) / scale) - (float(eye[2]) / scale)
+		ux = float(up[0])
+		uy = float(up[1])
+		uz = float(up[2])
+	var given: bool = ux != 0.0 or uy != 0.0 or uz != 0.0
+	if not given:
+		ux = 0.0
+		uy = 1.0
+		uz = 0.0
+	var sfx: float = fx
+	var sfy: float = fy
+	var sfz: float = fz
+	var sux: float = ux
+	var suy: float = uy
+	var suz: float = uz
+	if not f32_valid:
+		var f_max: float = max(abs(fx), max(abs(fy), abs(fz)))
+		if f_max > 0.0 and is_finite(f_max):
+			sfx = fx / f_max
+			sfy = fy / f_max
+			sfz = fz / f_max
+		var u_max: float = max(abs(ux), max(abs(uy), abs(uz)))
+		if u_max > 0.0 and is_finite(u_max):
+			sux = ux / u_max
+			suy = uy / u_max
+			suz = uz / u_max
+	var cx: float = sfy * suz - sfz * suy
+	var cy: float = sfz * sux - sfx * suz
+	var cz: float = sfx * suy - sfy * sux
+	var along_up: bool = cx == 0.0 and cy == 0.0 and cz == 0.0 \
+		and (sfx != 0.0 or sfy != 0.0 or sfz != 0.0)
+	if not along_up:
+		if given:
+			return [float(up[0]), float(up[1]), float(up[2])]
+		return [0.0, 1.0, 0.0]
+	var along_z: bool = sux == 0.0 and suy == 0.0
+	var dot: float = sfx * sux + sfy * suy + sfz * suz
+	return [0.0, 1.0 if along_z else 0.0, 0.0 if along_z else (-1.0 if dot < 0.0 else 1.0)]
+
+# math.js lookAtMatrix: linalg.js mat4.lookAt with the up resolved through
+# viewUp().
 static func look_at(eye: Array, center: Array, up: Array) -> Array:
+	var resolved_up := _view_up(eye, center, up)
 	var zx: float = eye[0] - center[0]
 	var zy: float = eye[1] - center[1]
 	var zz: float = eye[2] - center[2]
@@ -69,9 +150,9 @@ static func look_at(eye: Array, center: Array, up: Array) -> Array:
 	zx = z[0]
 	zy = z[1]
 	zz = z[2]
-	var ux: float = up[0]
-	var uy: float = up[1]
-	var uz: float = up[2]
+	var ux: float = resolved_up[0]
+	var uy: float = resolved_up[1]
+	var uz: float = resolved_up[2]
 	var x := _normalize3(uy * zz - uz * zy, uz * zx - ux * zz, ux * zy - uy * zx)
 	var xx: float = x[0]
 	var xy: float = x[1]
@@ -191,6 +272,8 @@ static func invert(a: Array) -> Array:
 
 # view-context.js resolveTile: null (an empty Dictionary) for the full frame.
 static func resolve_tile(width: int, height: int, tile_offset: Vector2, full_resolution: Vector2i) -> Dictionary:
+	if not is_finite(tile_offset.x) or not is_finite(tile_offset.y):
+		return {}
 	if full_resolution == Vector2i.ZERO or width <= 0 or height <= 0:
 		return {}
 	if full_resolution.x <= 0 or full_resolution.y <= 0:
