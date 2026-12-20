@@ -35,6 +35,13 @@ const AUTOMATION_FIELDS := {
 	"Midi": ["channel", "mode", "min", "max", "sensitivity", "name", "id", "cc", "nrpn", "zone", "members"],
 	"Audio": ["band", "min", "max", "channel", "name", "id"],
 }
+
+# Reference descriptorEnums.js descriptorEnumFields: the enum-typed descriptor fields.
+const DESCRIPTOR_ENUM_FIELDS := {
+	"Oscillator": {"oscType": "oscKind"},
+	"Midi": {"mode": "midiMode", "zone": "midiZone"},
+	"Audio": {"band": "audioBand"},
+}
 const MAX_AUTOMATION_DEPTH := 8
 
 const Diagnostics := preload("res://addons/noisemaker/compiler/lang/diagnostics.gd")
@@ -216,8 +223,11 @@ func _extract_identifier_name(node):
 		return "{%s%s}" % [src.substr(0, 30), ("..." if src.length() > 30 else "")]
 	if node.get("name"):
 		return node.get("name")
-	if node.get("value"):
-		return _js_value_string(node.get("value"))
+	var node_value = node.get("value")
+	if node_value is float and is_nan(node_value):
+		return "[%s]" % [node.get("type") if node.get("type") != null else "unknown"]
+	if node_value:
+		return _js_value_string(node_value)
 	return "[%s]" % [node.get("type") if node.get("type") != null else "unknown"]
 
 # Top-level lets are declared in statement order (see validate). `_pending_lets`
@@ -316,8 +326,13 @@ func _clamp(value, mn, mx):
 func _js_value_string(value) -> String:
 	if value == null:
 		return "undefined"
-	if value is float and is_finite(value) and value == floor(value):
-		return str(int(value))
+	if value is float:
+		if is_nan(value):
+			return "NaN"
+		if is_inf(value):
+			return "Infinity" if value > 0 else "-Infinity"
+		if value == floor(value):
+			return str(int(value))
 	return str(value)
 
 func _to_boolean(value) -> bool:
@@ -527,9 +542,15 @@ func _substitute(node, resolving: Array = []):
 		return result
 	if AUTOMATION_FIELDS.has(t):
 		var mapped: Dictionary = node.duplicate()
+		var enum_fields: Dictionary = DESCRIPTOR_ENUM_FIELDS.get(t, {})
 		for field in AUTOMATION_FIELDS[t]:
 			if node.has(field):
-				mapped[field] = _substitute(node[field], resolving)
+				var value = node[field]
+				if enum_fields.has(field) and value is Dictionary and value.get("type") == "Ident" \
+						and _is_own_choice({"enum": enum_fields[field]}, value.get("name")):
+					mapped[field] = value
+				else:
+					mapped[field] = _substitute(value, resolving)
 		return mapped
 	if t == "Chain":
 		var mapped: Array = []
@@ -1335,20 +1356,26 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 		if dtype == "surface":
 			_resolve_surface_arg(node, def, args, arg_key, call, chain, states, write_name)
 		elif node is Dictionary and node.get("type") == "Call" and node.get("args") is Array \
-				and node["args"].size() == (2 if node.get("name") == "vec2" else (3 if node.get("name") == "vec3" else 4)) \
-				and ((dtype == "vec2" and node.get("name") == "vec2") \
-					or (dtype == "color" and not node.has("kwargs") and (node.get("name") == "vec3" or node.get("name") == "vec4"))):
-			# vec2(x, y) on a vec2 parameter. Color constructors preserve the
-			# supplied components, independently of the parameter's default
-			# length. Invalid constructor arity takes the branches below.
+				and node["args"].size() == (3 if node.get("name") == "vec3" else 4) \
+				and dtype == "color" and not node.has("kwargs") \
+				and (node.get("name") == "vec3" or node.get("name") == "vec4"):
+			# Color constructors preserve the supplied components,
+			# independently of the parameter's default length. Invalid
+			# constructor arity takes the branches below.
 			var value: Array = []
+			var has_non_finite := false
 			for a in node["args"]:
-				if a.get("type") == "Number":
-					value.push_back(a.get("value"))
+				if a is Dictionary and a.get("type") == "Number":
+					var num = a.get("value")
+					if not (num is float or num is int) or not is_finite(float(num)):
+						_push_diag("S002", a, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(num)])
+						has_non_finite = true
+					else:
+						value.push_back(num)
 				else:
 					_push_diag("S002", a, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
 					value.push_back(0)
-			args[arg_key] = value
+			args[arg_key] = (def.get("default").duplicate() if def.get("default") is Array else def.get("default")) if has_non_finite else value
 		elif dtype == "color":
 			if node is Dictionary and node.get("type") == "String":
 				_push_diag("S001", node, "String literal not allowed for color parameter '%s'" % [dname])
@@ -1356,9 +1383,14 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 			elif node is Dictionary and node.get("type") == "Color":
 				args[arg_key] = node.get("hex") if node.has("hex") else node.get("value")
 			else:
-				if node is Dictionary and node.get("type") != null and node.get("type") != "Ident":
-					_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
+				if node is Dictionary and node.get("type") != null:
+					if node.get("type") == "Ident" and not STATE_VALUES.has(node.get("name")):
+						_push_diag("S003", node)
+					else:
+						_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
 				args[arg_key] = def.get("default")
+		elif dtype == "vec2":
+			args[arg_key] = _resolve_vecn_arg(node, def, dname, call, "vec2", 2, [0, 0])
 		elif dtype == "vec3":
 			args[arg_key] = _resolve_vecn_arg(node, def, dname, call, "vec3", 3, [0, 0, 0])
 		elif dtype == "vec4":
@@ -1551,23 +1583,38 @@ func _resolve_surface_arg(node, def: Dictionary, args: Dictionary, arg_key, call
 	args[arg_key] = surf
 
 func _resolve_vecn_arg(node, def: Dictionary, dname, call: Dictionary, ctor: String, n: int, zero: Array):
+	var fallback: Array = def.get("default").duplicate() if def.get("default") is Array else zero.duplicate()
 	if node is Dictionary and node.get("type") == "String":
 		_push_diag("S001", node, "String literal not allowed for %s parameter '%s'" % [ctor, dname])
-		return (def.get("default").duplicate() if def.get("default") is Array else zero.duplicate())
-	if node is Dictionary and node.get("type") == "Call" and node.get("name") == ctor and node.get("args") is Array and node["args"].size() == n:
+		return fallback
+	if node is Dictionary and node.get("type") == "Call" and node.get("name") == ctor \
+			and not node.has("kwargs") and node.get("args") is Array and node["args"].size() == n:
 		var value: Array = []
+		var has_non_finite := false
 		for a in node["args"]:
-			if a.get("type") == "Number":
-				value.push_back(a.get("value"))
+			if a is Dictionary and a.get("type") == "Number":
+				var num = a.get("value")
+				if not (num is float or num is int) or not is_finite(float(num)):
+					_push_diag("S002", a, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), _js_value_string(num)])
+					has_non_finite = true
+				else:
+					value.push_back(num)
+			elif ctor == "vec3" and a is Dictionary and AUTOMATION_FIELDS.has(a.get("type")):
+				value.push_back(_compile_automation_descriptor(a))
 			else:
 				_push_diag("S002", a, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
 				value.push_back(0)
+		if has_non_finite:
+			return fallback
 		return value
-	if node is Dictionary and node.get("type") == "Color":
+	if ctor != "vec2" and node is Dictionary and node.get("type") == "Color":
 		return node["value"].slice(0, n)
-	if node is Dictionary and node.get("type") != null and node.get("type") != "Ident":
-		_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
-	return (def.get("default").duplicate() if def.get("default") is Array else zero.duplicate())
+	if node is Dictionary and node.get("type") != null:
+		if node.get("type") == "Ident" and not STATE_VALUES.has(node.get("name")):
+			_push_diag("S003", node)
+		else:
+			_push_diag("S002", node, "Argument out of range for '%s' in %s()" % [dname, call.get("name")])
+	return fallback
 
 # Mirror of reference lang/validator.js isOwnChoice(): a bare name the
 # parameter defines itself, as an inline choice or a member of its enum, means

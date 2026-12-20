@@ -1298,6 +1298,180 @@ render(o0)
             [{"code": "S001", "severity": "error", "message": "Unknown enum path: 'oscKind.toString'"}],
         )
 
+    def test_vec3_parameter_preserves_automation_component_descriptors(self):
+        source = (
+            "search synth, render\n"
+            "noise().renderLandscape3d(rotation: vec3(osc(), 0, 0)).write(o0)\n"
+            "noise().renderLandscape3d(rotation: vec3(midi(1), 1, 2)).write(o1)\n"
+            "noise().renderLandscape3d(rotation: vec3(audio(0), 3, 4)).write(o2)\n"
+            "render(o0)\n"
+        )
+        output = self._dump("_validate_dump.gd", {"vec_automation.dsl": source})["vec_automation.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["out"]["diagnostics"], [])
+        rotations = [
+            next(step["args"]["rotation"] for step in plan["chain"]
+                 if step.get("op") == "render.renderLandscape3d")
+            for plan in output["out"]["plans"]
+        ]
+
+        osc = rotations[0]
+        self.assertEqual(osc[1:], [0, 0])
+        self.assertEqual(
+            {key: osc[0][key] for key in ("type", "oscType", "min", "max", "speed", "offset", "seed")},
+            {"type": "Oscillator", "oscType": 0, "min": 0, "max": 1, "speed": 1, "offset": 0, "seed": 1},
+        )
+        self.assertEqual(osc[0]["_ast"]["oscType"], {"type": "Ident", "name": "sine"})
+
+        midi = rotations[1]
+        self.assertEqual(midi[1:], [1, 2])
+        self.assertEqual(
+            {key: midi[0][key] for key in ("type", "channel", "mode", "min", "max", "sensitivity")},
+            {"type": "Midi", "channel": 1, "mode": 4, "min": 0, "max": 1, "sensitivity": 1},
+        )
+        self.assertEqual(midi[0]["_ast"]["mode"], {"type": "Ident", "name": "velocity"})
+
+        audio = rotations[2]
+        self.assertEqual(audio[1:], [3, 4])
+        self.assertEqual(
+            {key: audio[0][key] for key in ("type", "band", "min", "max", "_invalid")},
+            {"type": "Audio", "band": 0, "min": 0, "max": 1, "_invalid": False},
+        )
+
+    def test_automation_default_enum_choices_are_not_shadowed_by_lets(self):
+        source = (
+            "search synth, render\n"
+            "let sine = 1\n"
+            "let velocity = 0\n"
+            "noise(scaleX: osc()).write(o0)\n"
+            "noise(scaleX: midi(1)).write(o1)\n"
+            "noise().renderLandscape3d(rotation: vec3(osc(), 0, 0)).write(o2)\n"
+            "noise().renderLandscape3d(rotation: vec3(midi(1), 0, 0)).write(o3)\n"
+            "render(o0)\n"
+        )
+        output = self._dump("_validate_dump.gd", {"shadow.dsl": source})["shadow.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["out"]["diagnostics"], [])
+        plans = output["out"]["plans"]
+        scalar_osc = plans[0]["chain"][0]["args"]["scaleX"]
+        scalar_midi = plans[1]["chain"][0]["args"]["scaleX"]
+        vec_osc = next(step["args"]["rotation"] for step in plans[2]["chain"]
+                       if step.get("op") == "render.renderLandscape3d")
+        vec_midi = next(step["args"]["rotation"] for step in plans[3]["chain"]
+                        if step.get("op") == "render.renderLandscape3d")
+        self.assertEqual(scalar_osc["oscType"], 0)
+        self.assertEqual(scalar_osc["_ast"]["oscType"], {"type": "Ident", "name": "sine"})
+        self.assertEqual(scalar_midi["mode"], 4)
+        self.assertEqual(scalar_midi["_ast"]["mode"], {"type": "Ident", "name": "velocity"})
+        self.assertEqual(vec_osc[0]["oscType"], 0)
+        self.assertEqual(vec_osc[0]["_ast"]["oscType"], {"type": "Ident", "name": "sine"})
+        self.assertEqual(vec_midi[0]["mode"], 4)
+        self.assertEqual(vec_midi[0]["_ast"]["mode"], {"type": "Ident", "name": "velocity"})
+
+    def test_vector_parameters_report_s003_on_undefined_identifiers(self):
+        cases = {
+            "vec2.dsl": (
+                "search synth\nmedia(imageSize: nopeVec2).write(o0)\nrender(o0)\n",
+                "imageSize",
+                [1024, 1024],
+                "nopeVec2",
+            ),
+            "vec3.dsl": (
+                "search synth, render\nnoise().renderLandscape3d(rotation: nopeVec3).write(o0)\nrender(o0)\n",
+                "rotation",
+                [45, 324.73561, 330],
+                "nopeVec3",
+            ),
+            "vec4.dsl": (
+                "search synth\nremap(zone0_bounds: nopeVec4).write(o0)\nrender(o0)\n",
+                "zone0_bounds",
+                [0, 0, 1, 1],
+                "nopeVec4",
+            ),
+        }
+        outputs = self._dump("_validate_dump.gd", {name: source for name, (source, _, _, _) in cases.items()})
+        for name, (_, arg_name, fallback, ident) in cases.items():
+            with self.subTest(name=name):
+                output = outputs[name]
+                self.assertTrue(output["ok"], output)
+                self.assertEqual(
+                    output["out"]["diagnostics"],
+                    [{
+                        "code": "S003",
+                        "message": f"Variable used before assignment: '{ident}'",
+                        "severity": "error",
+                        "identifier": ident,
+                    }],
+                )
+                value = next(
+                    step["args"][arg_name]
+                    for plan in output["out"]["plans"]
+                    for step in plan["chain"]
+                    if arg_name in step.get("args", {})
+                )
+                self.assertEqual(len(value), len(fallback))
+                for actual, expected in zip(value, fallback):
+                    self.assertAlmostEqual(actual, expected, places=5)
+
+    def test_vector_parameter_components_report_s002_matching_reference(self):
+        programs = {
+            "vec3_inf.dsl": (
+                "search synth, render\nnoise().renderLandscape3d(rotation: vec3(1/0, 0, 0)).write(o0)\nrender(o0)\n",
+                "render.renderLandscape3d", "rotation", [45, 324.73561, 330],
+                "Argument out of range for 'rotation' in renderLandscape3d() (got Infinity, requires a finite number)",
+                "Infinity",
+            ),
+            "vec3_nan.dsl": (
+                "search synth, render\nnoise().renderLandscape3d(rotation: vec3(0/0, 0, 0)).write(o0)\nrender(o0)\n",
+                "render.renderLandscape3d", "rotation", [45, 324.73561, 330],
+                "Argument out of range for 'rotation' in renderLandscape3d() (got NaN, requires a finite number)",
+                "[Number]",
+            ),
+            "vec3_string.dsl": (
+                'search synth, render\nnoise().renderLandscape3d(rotation: vec3("x", 0, 0)).write(o0)\nrender(o0)\n',
+                "render.renderLandscape3d", "rotation", [0, 0, 0],
+                "Argument out of range for 'rotation' in renderLandscape3d()",
+                "x",
+            ),
+            "vec3_seed.dsl": (
+                "search synth, render\nnoise().renderLandscape3d(rotation: seed).write(o0)\nrender(o0)\n",
+                "render.renderLandscape3d", "rotation", [45, 324.73561, 330],
+                "Argument out of range for 'rotation' in renderLandscape3d()",
+                "seed",
+            ),
+            "vec2_inf.dsl": (
+                "search synth\nmedia(imageSize: vec2(1/0, 0)).write(o0)\nrender(o0)\n",
+                "synth.media", "imageSize", [1024, 1024],
+                "Argument out of range for 'imageSize' in media() (got Infinity, requires a finite number)",
+                "Infinity",
+            ),
+            "vec4_inf.dsl": (
+                "search synth\nremap(zone0_bounds: vec4(1/0, 0, 0, 1)).write(o0)\nrender(o0)\n",
+                "synth.remap", "zone0_bounds", [0, 0, 1, 1],
+                "Argument out of range for 'zone0_bounds' in remap() (got Infinity, requires a finite number)",
+                "Infinity",
+            ),
+        }
+        outputs = self._dump("_validate_dump.gd", {name: case[0] for name, case in programs.items()})
+        for name, (_, op, arg_name, fallback, message, ident) in programs.items():
+            with self.subTest(name=name):
+                output = outputs[name]
+                self.assertTrue(output["ok"], output)
+                diagnostics = output["out"]["diagnostics"]
+                self.assertEqual(len(diagnostics), 1, diagnostics)
+                diag = diagnostics[0]
+                self.assertEqual(diag["code"], "S002")
+                self.assertEqual(diag["severity"], "warning")
+                self.assertEqual(diag["message"], message)
+                self.assertEqual(diag["identifier"], ident)
+                step = next(
+                    step for plan in output["out"]["plans"] for step in plan["chain"]
+                    if step.get("op") == op
+                )
+                self.assertEqual(len(step["args"][arg_name]), len(fallback))
+                for actual, expected in zip(step["args"][arg_name], fallback):
+                    self.assertAlmostEqual(actual, expected, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

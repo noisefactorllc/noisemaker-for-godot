@@ -254,7 +254,7 @@ func _transform_osc(call: Dictionary, name_token) -> Dictionary:
 	var param_order := ["type", "min", "max", "speed", "offset", "seed"]
 	var valid_params := param_order
 	var defaults := {
-		"type": {"type": "Member", "path": ["oscKind", "sine"]},
+		"type": {"type": "Ident", "name": "sine"},
 		"min": {"type": "Number", "value": 0},
 		"max": {"type": "Number", "value": 1},
 		"speed": {"type": "Number", "value": 1},
@@ -303,7 +303,7 @@ func _transform_midi(call: Dictionary, name_token) -> Dictionary:
 			_record_diagnostic("P003", msg, name_token)
 			return {}
 	var defaults := {
-		"mode": {"type": "Member", "path": ["midiMode", "velocity"]},
+		"mode": {"type": "Ident", "name": "velocity"},
 		"min": {"type": "Number", "value": 0},
 		"max": {"type": "Number", "value": 1},
 		"sensitivity": {"type": "Number", "value": 1},
