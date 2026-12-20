@@ -1588,7 +1588,7 @@ func _resolve_vecn_arg(node, def: Dictionary, dname, call: Dictionary, ctor: Str
 		_push_diag("S001", node, "String literal not allowed for %s parameter '%s'" % [ctor, dname])
 		return fallback
 	if node is Dictionary and node.get("type") == "Call" and node.get("name") == ctor \
-			and not node.has("kwargs") and node.get("args") is Array and node["args"].size() == n:
+			and (ctor != "vec2" or not node.has("kwargs")) and node.get("args") is Array and node["args"].size() == n:
 		var value: Array = []
 		var has_non_finite := false
 		for a in node["args"]:

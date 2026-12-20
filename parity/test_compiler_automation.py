@@ -1368,6 +1368,55 @@ render(o0)
         self.assertEqual(vec_midi[0]["mode"], 4)
         self.assertEqual(vec_midi[0]["_ast"]["mode"], {"type": "Ident", "name": "velocity"})
 
+    def test_vector_parameters_keep_automation_components_when_a_let_call_merges_kwargs(self):
+        source = (
+            "search synth, render\n"
+            "let spin = vec3(osc(), 0, 0)\n"
+            "let select = vec3(midi(1), 0, 0)\n"
+            "let point = vec3(1, 2, 3)\n"
+            "noise().renderLandscape3d(rotation: spin(extra: 1)).write(o0)\n"
+            "noise().renderLandscape3d(rotation: select(_skip: false)).write(o1)\n"
+            "noise().renderLandscape3d(rotation: point(extra: 1)).write(o2)\n"
+            "render(o0)\n"
+        )
+        output = self._dump("_validate_dump.gd", {"vec_merged_kwargs.dsl": source})["vec_merged_kwargs.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["out"]["diagnostics"], [])
+        rotations = [
+            next(step["args"]["rotation"] for step in plan["chain"]
+                 if step.get("op") == "render.renderLandscape3d")
+            for plan in output["out"]["plans"]
+        ]
+        self.assertEqual(rotations[0][1:], [0, 0])
+        self.assertEqual(rotations[0][0]["type"], "Oscillator")
+        self.assertEqual(rotations[0][0]["_ast"]["oscType"], {"type": "Ident", "name": "sine"})
+        self.assertEqual(rotations[1][1:], [0, 0])
+        self.assertEqual(rotations[1][0]["type"], "Midi")
+        self.assertEqual(rotations[1][0]["_ast"]["mode"], {"type": "Ident", "name": "velocity"})
+        self.assertEqual(rotations[2], [1, 2, 3])
+
+    def test_vec2_parameters_reject_kwargs_on_a_let_call(self):
+        source = (
+            "search synth\n"
+            "let size = vec2(1, 2)\n"
+            "media(imageSize: size(extra: 1)).write(o0)\n"
+            "render(o0)\n"
+        )
+        output = self._dump("_validate_dump.gd", {"vec2_kwargs.dsl": source})["vec2_kwargs.dsl"]
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(
+            [
+                {"code": diag["code"], "severity": diag["severity"], "message": diag["message"]}
+                for diag in output["out"]["diagnostics"]
+            ],
+            [{
+                "code": "S002",
+                "severity": "warning",
+                "message": "Argument out of range for 'imageSize' in media()",
+            }],
+        )
+        self.assertEqual(output["out"]["plans"][0]["chain"][0]["args"]["imageSize"], [1024, 1024])
+
     def test_vector_parameters_report_s003_on_undefined_identifiers(self):
         cases = {
             "vec2.dsl": (
