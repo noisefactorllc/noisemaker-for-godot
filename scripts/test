@@ -50,6 +50,7 @@ GODOT_HEADLESS=(
 	parity.test_compiler_automation
 	parity.test_definition_fields
 	parity.test_discrete_int
+	parity.test_feedback_surfaces
 	parity.test_frame_export.FrameExportTests.test_sink_manager_and_bounded_queue_contracts
 	parity.test_hash_library
 	parity.test_inline_starters
@@ -63,6 +64,7 @@ GODOT_HEADLESS=(
 )
 GODOT_WINDOWED=(
 	parity.test_device_limits
+	parity.test_feedback_surface_live
 	parity.test_function_texture_size
 	parity.test_port_behavior_live
 	parity.test_frame_export.FrameExportTests.test_async_readback_preserves_metadata_and_premultiplies

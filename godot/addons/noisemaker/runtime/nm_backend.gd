@@ -263,8 +263,34 @@ var _passes_skipped := 0
 func get_pass_stats() -> Dictionary:
 	return {"executed": _passes_executed, "skipped": _passes_skipped}
 
+# TexId of the texture the render surface is read FROM. A double-buffered
+# surface lives in _pingpong as <id>_read / <id>_write halves, so the flat
+# _textures[render_surface_tex] entry does not exist and cannot be presented;
+# resolve this frame's read half instead (reference Pipeline.present /
+# capture resolve the current read texture). "" when no surface is selected or
+# the surface has no allocated half.
+func _render_surface_read_tex_id() -> String:
+	if render_surface_tex == "":
+		return ""
+	if _pingpong.has(render_surface_tex):
+		var bare: String = _pingpong[render_surface_tex]
+		if _frame_read.has(bare):
+			return str(_frame_read[bare])
+		var rec: Dictionary = _surfaces.get(bare, {})
+		if rec.has("read"):
+			return str(rec["read"])
+		return ""
+	return render_surface_tex
+
+# RID of the texture the render surface is read FROM (invalid when missing).
+func _render_surface_rid() -> RID:
+	var tex_id := _render_surface_read_tex_id()
+	if tex_id == "":
+		return RID()
+	return _textures.get(tex_id, RID())
+
 func render_surface_texture() -> RID:
-	return _textures.get(render_surface_tex, RID())
+	return _render_surface_rid()
 
 # Select the tiled-export context for subsequent passes: render targets keep the
 # canvas size while fullResolution and tileOffset place the canvas inside the full
@@ -1142,6 +1168,29 @@ func allocate_textures(graph: Dictionary) -> void:
 				if existing.is_valid() and not _texture_aliases.has(tex_id):
 					_free_owned(existing)
 			_tex_mip[tex_id] = levels
+	# Undeclared feedback surfaces (the user surfaces o0..o7 and any other global a
+	# pass writes without declaring it in graph.textures) never reach the
+	# declaration loop above, so nothing allocated their pair and they used to
+	# fall through to _ensure_tex() as ONE flat texture. A read-before-write
+	# surface must be double-buffered regardless of declaration (reference
+	# Pipeline.createSurfaces: a surface in _feedbackSurfaces gets a read/write
+	# pair). Same defaults the undeclared-id fallback uses: screen-sized rgba16f.
+	for tex_id in pp:
+		if texs.has(tex_id):
+			continue
+		# A consumer-uploaded surface (upload_external_texture) and the default
+		# mesh fixtures keep their own texture: the declared path skips them for
+		# the same reason, and double-buffering would discard their contents.
+		if _external_texture_ids.has(tex_id) and _textures.has(tex_id):
+			continue
+		var fixture: String = str(tex_id).get_slice("_chain_", 0).get_slice("_id_", 0)
+		if fixture == "global_mesh0_positions" or fixture == "global_mesh0_normals":
+			continue
+		var pp_dims := default_surface_dims(tex_id, screen)
+		var pp_fmt := _data_format("rgba16f")
+		_tex_dims[tex_id] = pp_dims
+		_tex_fmt[tex_id] = pp_fmt
+		_alloc_pingpong(tex_id, pp_dims.x, pp_dims.y, pp_fmt, 1)
 	# Read-before-write surfaces persist their final frame bindings at
 	# end-of-frame (reference pipeline.js _feedbackSurfaces: a surface read
 	# before its write is cross-frame feedback, while write-then-read scratch
@@ -3748,12 +3797,15 @@ func render_samples(graph: Dictionary, total_frames: int, sample_every: int) -> 
 
 
 func _submit_render_surface(presentation_timestamp: float) -> void:
-	if not _textures.has(render_surface_tex):
+	# Resolve the ACTIVE read half: a double-buffered render surface has no flat
+	# _textures[render_surface_tex] entry to submit.
+	var surface := _render_surface_rid()
+	if not surface.is_valid():
 		return
 	var timestamp := presentation_timestamp
 	if timestamp < 0.0:
 		timestamp = float(Time.get_ticks_usec()) / 1000.0
-	sink_manager.submit(_textures[render_surface_tex], timestamp)
+	sink_manager.submit(surface, timestamp)
 
 # reference Pipeline.shouldSkipPass: a pass with conditions.{skipIf|runIf}:[{uniform,equals}]
 # runs conditionally on a resolved uniform. skipIf -> skip when ANY matches; runIf -> skip
@@ -3897,13 +3949,15 @@ func _is_state_surface(name: String) -> bool:
 
 # Snapshot the current render surface to an 8-bit Image (per-sample / per-frame capture).
 func _snapshot_surface() -> Image:
-	if not _textures.has(render_surface_tex):
+	var surface_tex := _render_surface_read_tex_id()
+	if surface_tex == "" or not _textures.has(surface_tex):
 		return null
-	var bytes := rd.texture_get_data(_textures[render_surface_tex], 0)
+	var bytes := rd.texture_get_data(_textures[surface_tex], 0)
 	# Read the render surface in its ACTUAL format. User surfaces (o0/o1) are rgba8 like the
 	# reference; declared HDR surfaces are rgba16f. Misreading rgba8 bytes as half-float is
-	# garbage, so pick the Image format from the tracked RD format.
-	var rdfmt := int(_tex_fmt.get(render_surface_tex, _data_format("rgba16f")))
+	# garbage, so pick the Image format from the tracked RD format. A double-buffered read
+	# half records its format under the parent surface id (see _mip_owner_tex).
+	var rdfmt := int(_tex_fmt.get(_mip_owner_tex(surface_tex), _data_format("rgba16f")))
 	var img_fmt := Image.FORMAT_RGBAH
 	if rdfmt == RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM:
 		img_fmt = Image.FORMAT_RGBA8
