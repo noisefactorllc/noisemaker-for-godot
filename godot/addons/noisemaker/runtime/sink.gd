@@ -58,9 +58,14 @@ func configure(descriptor := {}) -> void:
 	_descriptor = descriptor if descriptor != null else {}
 	_configured = true
 	_iteration_depth += 1
-	for registration in _registrations:
-		if registration["active"]:
-			registration["sink"].call("configure", _descriptor)
+	# Snapshot so a sink registered re-entrantly from a configure hook does not
+	# join the already in-flight iteration.
+	for registration in _registrations.duplicate():
+		if _closed:
+			break
+		if not registration["active"]:
+			continue
+		registration["sink"].call("configure", _descriptor)
 	_iteration_depth -= 1
 	if _iteration_depth == 0:
 		_compact_registrations()
@@ -70,7 +75,11 @@ func submit(texture, timestamp: float) -> void:
 	if _closed:
 		return
 	_iteration_depth += 1
-	for registration in _registrations:
+	# Snapshot so a sink registered re-entrantly from a submit hook does not
+	# receive the already in-flight frame.
+	for registration in _registrations.duplicate():
+		if _closed:
+			break
 		if not registration["active"]:
 			continue
 		var sink = registration["sink"]
@@ -93,7 +102,11 @@ func should_defer_render() -> bool:
 		return false
 	_iteration_depth += 1
 	var deferred := false
-	for registration in _registrations:
+	# Snapshot so a sink registered re-entrantly from a defer_render hook does
+	# not join the already in-flight iteration.
+	for registration in _registrations.duplicate():
+		if _closed:
+			break
 		if not registration["active"]:
 			continue
 		var sink = registration["sink"]

@@ -39,16 +39,35 @@ func _init(p_adapter, options := {}) -> void:
 func configure(descriptor: Dictionary) -> int:
 	if _closed:
 		return ERR_UNAVAILABLE
-	_configuration_epoch += 1
-	var destroy_error := _destroy_slots()
+	# Keep a local adapter reference: a re-entrant close() clears the field, yet
+	# the slot this epoch created before the hook still needs destruction.
+	var export_adapter = adapter
+	if not _valid_adapter(export_adapter):
+		return ERR_UNAVAILABLE
+	var epoch := _configuration_epoch + 1
+	_configuration_epoch = epoch
+	var destroy_error := _destroy_slots(epoch)
+	if _closed or _configuration_epoch != epoch:
+		# A destroy_slot hook closed or reconfigured the queue. The newer epoch
+		# owns its own _configured state, so leave it untouched.
+		return ERR_UNAVAILABLE
 	_configured = false
 	if destroy_error != OK:
 		return destroy_error
 
 	for index in _slots.size():
-		var adapter_slot = adapter.call("create_slot", index, descriptor)
+		var adapter_slot = export_adapter.call("create_slot", index, descriptor)
+		if _closed or _configuration_epoch != epoch:
+			# A re-entrant close() or configure() ran inside the adapter hook.
+			# Destroy the orphaned slot and report the invalidation without
+			# touching the newer epoch's configuration state.
+			if adapter_slot != null:
+				export_adapter.call("destroy_slot", adapter_slot)
+			return ERR_UNAVAILABLE
 		if adapter_slot == null:
-			var cleanup_error := _destroy_slots()
+			var cleanup_error := _destroy_slots(epoch)
+			if _closed or _configuration_epoch != epoch:
+				return ERR_UNAVAILABLE
 			if cleanup_error != OK:
 				_report(cleanup_error)
 			return ERR_CANT_CREATE
@@ -66,6 +85,7 @@ func enqueue(texture, timestamp: float, on_frame: Callable, context = null) -> b
 		stats["dropped"] += 1
 		return false
 
+	var epoch := _configuration_epoch
 	var record = null
 	for candidate in _slots:
 		if not candidate["pending"]:
@@ -75,12 +95,19 @@ func enqueue(texture, timestamp: float, on_frame: Callable, context = null) -> b
 		stats["dropped"] += 1
 		return false
 
+	var adapter_slot = record["adapter_slot"]
 	record["pending"] = true
 	record["texture"] = texture
 	record["timestamp"] = timestamp
 	record["on_frame"] = on_frame
 	record["context"] = context
-	var begin_error = adapter.call("begin", record["adapter_slot"], texture, timestamp)
+	var begin_error = adapter.call("begin", adapter_slot, texture, timestamp)
+	if _closed or _configuration_epoch != epoch:
+		# The adapter hook closed or reconfigured the queue: this record no
+		# longer belongs to the live configuration, so report a drop and never
+		# touch a slot that a newer epoch already owns.
+		stats["dropped"] += 1
+		return false
 	if begin_error is int and begin_error != OK:
 		_release(record)
 		stats["failed"] += 1
@@ -172,9 +199,13 @@ func _release(record: Dictionary) -> void:
 	record["context"] = null
 
 
-func _destroy_slots() -> int:
+func _destroy_slots(epoch: int = -1) -> int:
 	var first_error := OK
 	for record in _slots:
+		# A destroy_slot hook can re-enter configure() or close(). Stop touching
+		# shared records once this epoch no longer owns the queue.
+		if epoch >= 0 and (_closed or _configuration_epoch != epoch):
+			break
 		if not record["created"]:
 			continue
 		var adapter_slot = record["adapter_slot"]
