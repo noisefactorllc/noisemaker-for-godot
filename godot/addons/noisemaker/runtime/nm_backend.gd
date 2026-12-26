@@ -1081,7 +1081,8 @@ func allocate_textures(graph: Dictionary) -> void:
 	_resolve_graph_texture_size_functions(graph)
 	_clamp_graph_volume_sizes(graph, _max_texture_size_2d)
 	_apply_mrt_format_budget(graph, _max_color_bytes_per_sample)
-	_surfaces.clear()
+	var previous_surfaces := _surfaces
+	_surfaces = {}
 	_feedback_persist.clear()
 	_frame_read.clear()
 	_frame_write.clear()
@@ -1190,6 +1191,24 @@ func allocate_textures(graph: Dictionary) -> void:
 		var pp_fmt := _data_format("rgba16f")
 		_tex_dims[tex_id] = pp_dims
 		_tex_fmt[tex_id] = pp_fmt
+		# Keep the complete matching pair and its last frame's read/write order
+		# across recompiles (Pipeline.createSurfaces). The parent stores size
+		# and format for both halves; mip counts belong to the halves.
+		var bare: String = tex_id.trim_prefix("global_")
+		var prior: Dictionary = previous_surfaces.get(bare, {})
+		var read_id: String = prior.get("read", "")
+		var write_id: String = prior.get("write", "")
+		var read_rid: RID = _textures.get(read_id, RID())
+		var write_rid: RID = _textures.get(write_id, RID())
+		if prev_dims.get(tex_id) == pp_dims and prev_fmt.get(tex_id) == pp_fmt \
+				and prev_mip.get(read_id) == 1 and prev_mip.get(write_id) == 1 \
+				and read_rid.is_valid() and write_rid.is_valid() and read_rid != write_rid \
+				and _owned_textures.has(read_rid) and _owned_textures.has(write_rid):
+			_surfaces[bare] = prior
+			_pingpong[tex_id] = bare
+			_tex_mip[read_id] = 1
+			_tex_mip[write_id] = 1
+			continue
 		_alloc_pingpong(tex_id, pp_dims.x, pp_dims.y, pp_fmt, 1)
 	# Read-before-write surfaces persist their final frame bindings at
 	# end-of-frame (reference pipeline.js _feedbackSurfaces: a surface read

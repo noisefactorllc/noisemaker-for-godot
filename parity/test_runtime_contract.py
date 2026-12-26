@@ -27,6 +27,101 @@ class RuntimeContractTests(unittest.TestCase):
                 timeout=30,
             )
 
+    def test_undeclared_feedback_keeps_current_half_across_recompile(self):
+        result = self._run_godot_script(r'''
+            extends SceneTree
+            const Registry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Compiler = preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+
+            class Device:
+                var next := 1
+                var images := {}
+                var freed := []
+                func texture_create(spec, _view):
+                    var rid = rid_from_int64(next)
+                    next += 1
+                    images[rid] = Image.create(spec.width, spec.height, false, Image.FORMAT_RGBAH)
+                    return rid
+                func texture_clear(rid, color, _mip, _levels, _layer, _layers):
+                    images[rid].fill(color)
+                func texture_get_data(rid, _layer):
+                    return images[rid].get_data()
+                func free_rid(rid):
+                    images.erase(rid)
+                    freed.append(rid)
+
+            class Sink:
+                var received := RID()
+                func configure(_descriptor): pass
+                func close(): pass
+                func submit(texture, _timestamp):
+                    received = texture
+                    return true
+
+            func _init():
+                var registry = Registry.new()
+                registry.load_all()
+                var graph = Compiler.new(registry).build_graph(
+                    "search filter\nread(o0).adjust(brightness: 0.1).write(o0)\nrender(o0)\n")
+                var script = GDScript.new()
+                var source = FileAccess.get_file_as_string("res://addons/noisemaker/runtime/nm_backend.gd")
+                script.source_code = source.replace("var rd: RenderingDevice", "var rd").replace(" := ", " = ")
+                if script.reload() != OK or graph.has("compileError") or graph.textures.has("global_o0"):
+                    quit(1)
+                    return
+                var b = script.new()
+                b.rd = Device.new()
+                b.screen = Vector2i(2, 2)
+                b._state_node_re = RegEx.create_from_string("^xyz_node_")
+                b.allocate_textures(graph)
+                b._begin_frame()
+                var previous = b.render_surface_texture()
+                var written = b._textures["global_o0_write"]
+                b.rd.images[written].fill(Color.RED)
+                b._update_frame_bindings({"outputs": {"color": "global_o0"}})
+                b._end_frame()
+                var checks = {"swapped": previous != written and b.render_surface_texture() == written}
+                b.allocate_textures(graph.duplicate(true))
+                b._begin_frame()
+                checks["retained"] = b.render_surface_texture() == written and b._textures[b._frame_write.o0] == previous
+                checks["format"] = b._tex_fmt.global_o0 == RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
+                var sink = Sink.new()
+                b.add_sink(sink)
+                b._submit_render_surface(10.0)
+                checks["sink"] = sink.received == written
+                checks["snapshot"] = b._snapshot_surface().get_pixel(0, 0) == Color.RED
+                var path = get_script().resource_path.get_base_dir().path_join("frame.png")
+                var png = Image.new()
+                checks["save"] = b.save_surface_png(path) and png.load_png_from_buffer(
+                    FileAccess.get_file_as_bytes(path)) == OK and png.get_pixel(0, 0) == Color.RED
+                b.screen = Vector2i(3, 2)
+                b.allocate_textures(graph)
+                checks["resize"] = b.rd.images[b.render_surface_texture()].get_size() == b.screen \
+                    and b.rd.freed.count(previous) == 1 and b.rd.freed.count(written) == 1
+                var resized = b.render_surface_texture()
+                b._tex_fmt.global_o0 = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+                b.allocate_textures(graph)
+                checks["new_format"] = b.render_surface_texture() != resized and b.rd.freed.count(resized) == 1
+                var intact = b.render_surface_texture()
+                b._free_owned(b._textures.global_o0_write)
+                b._textures.erase("global_o0_write")
+                b.allocate_textures(graph)
+                checks["incomplete"] = b.render_surface_texture() != intact and b._textures.global_o0_write.is_valid()
+                var pair = [b._textures.global_o0_read, b._textures.global_o0_write]
+                b.allocate_textures({"renderSurface": "o0", "passes": [{"outputs": {"color": "global_o0"}}]})
+                checks["flat"] = b.render_surface_texture() == b._textures.global_o0 \
+                    and b.rd.freed.count(pair[0]) == 1 and b.rd.freed.count(pair[1]) == 1
+                print("PAIR_RESULT:", JSON.stringify(checks))
+                quit(0)
+        ''')
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertNotIn("SCRIPT ERROR", output, output)
+        checks = json.loads(next(s.split(":", 1)[1] for s in result.stdout.splitlines() if s.startswith("PAIR_RESULT:")))
+        for name, passed in checks.items():
+            with self.subTest(name=name):
+                self.assertTrue(passed, output)
+
     def test_invalid_uniform_set_stops_draw_and_releases_transients(self):
         result = self._run_godot_script('''
             extends SceneTree
