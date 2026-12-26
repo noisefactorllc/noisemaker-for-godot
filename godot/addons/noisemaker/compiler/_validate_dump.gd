@@ -21,6 +21,10 @@ static func _strip_internal_keys(val):
 				continue
 			if k == "position" and (val[k] is Dictionary and val[k].has("start") and val[k].has("end")):
 				continue
+			# JSON.stringify emits null for non-finite literals in the raw AST.
+			if k == "value" and val.get("type") == "Number" and val[k] is float and not is_finite(val[k]):
+				d[k] = null
+				continue
 			d[k] = _strip_internal_keys(val[k])
 		return d
 	elif val is Array:

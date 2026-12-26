@@ -15,6 +15,7 @@ const EnumPaths = preload("res://addons/noisemaker/compiler/lang/enum_paths.gd")
 const Enums = preload("res://addons/noisemaker/compiler/lang/enums.gd")
 const Dim = preload("res://addons/noisemaker/compiler/graph/dim.gd")
 const Resources = preload("res://addons/noisemaker/compiler/graph/resources.gd")
+const PaletteExpansion = preload("res://addons/noisemaker/compiler/graph/palette_expansion.gd")
 
 var _ok := true
 
@@ -315,6 +316,28 @@ func _init() -> void:
 		elif sub_d.get("code") == "P009":
 			p009_found = true
 	_expect(p008_found and p010_found and p009_found, "validator.subchain-permissive-surfaced")
+
+	for expr in ["1 / 0", "-1 / 0", "0 / 0"]:
+		for param in ["scaleX", "color"]:
+			var src = "noise(scaleX: %s)" if param == "scaleX" else "solid(color: [%s, 0, 0, 1])"
+			var program = Parser.new().parse_tokens(Lexer.lex("search synth\n" + src % expr + ".write(o0)\nrender(o0)"))
+			var result = Validator.new(reg_val).validate(program)
+			var step = result["plans"][0]["chain"][0]
+			var expected = 75 if param == "scaleX" else [0.5, 0.5, 0.5]
+			var diags = result["diagnostics"]
+			_expect(diags.size() == 1 and diags[0]["code"] == "S002" and diags[0]["message"].contains("requires a finite number"), "validator.nonfinite-diagnostic " + src % expr)
+			_expect(step["args"][param] == expected and not step.get("argSources", {}).has(param), "validator.nonfinite-default " + src % expr)
+
+	var let_program = Parser.new().parse_tokens(Lexer.lex("search synth\nlet x = 1 / 0\nnoise(scaleX: x).write(o0)\nrender(o0)"))
+	var let_result = Validator.new(reg_val).validate(let_program)
+	var scale_arg = let_result["plans"][0]["chain"][0]["args"]["scaleX"]
+	_expect(scale_arg is Dictionary and scale_arg.get("_varRef") == "x" and scale_arg.get("value") == 75, "validator.nonfinite-let-default")
+	var let_diags = let_result["diagnostics"]
+	_expect(let_diags.size() == 1 and let_diags[0]["identifier"] == "[Number]" and let_diags[0]["message"].contains("got null,"), "validator.nonfinite-let-diagnostic")
+
+	for index in [2.5, -1, NAN, INF, -INF]:
+		_expect(PaletteExpansion.expand_palette(index) == null, "palette.invalid-index " + str(index))
+	_expect(PaletteExpansion.expand_palette(2.0) == PaletteExpansion.expand_palette(2) and PaletteExpansion.expand_palette(2) != null, "palette.integral-index")
 
 	# Validator._push_diag column preservation
 	var v_probe = load("res://addons/noisemaker/compiler/lang/validator.gd").new(null)

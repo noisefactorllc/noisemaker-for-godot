@@ -1341,12 +1341,29 @@ func _resolve_args(call: Dictionary, original: Dictionary, spec: Dictionary, op_
 		# Array literal — additive numeric input form.
 		if node is Dictionary and node.get("type") == "ArrayLiteral":
 			var value: Array = []
+			var has_non_finite := false
 			for el in node.get("elements", []):
 				if el.get("type") == "Number":
-					value.push_back(el.get("value"))
+					var num = el.get("value")
+					if not (num is float or num is int) or not is_finite(float(num)):
+						_report_non_finite(el, dname, call, node.has("_varRef"))
+						has_non_finite = true
+					else:
+						value.push_back(num)
 				else:
 					_push_diag("S002", el, "Array element must be a number for '%s' in %s()" % [dname, call.get("name")])
 					value.push_back(0)
+			if has_non_finite:
+				var fallback = def.get("default")
+				if fallback is Array:
+					fallback = fallback.duplicate()
+				elif def.get("type") == "vec3":
+					fallback = [0, 0, 0]
+				elif def.get("type") == "vec4":
+					fallback = [0, 0, 0, 1]
+				args[arg_key] = fallback
+				i += 1
+				continue
 			args[arg_key] = value
 			if arg_sources == null:
 				arg_sources = {}
@@ -1741,6 +1758,15 @@ func _resolve_string_arg(node, def: Dictionary, op_name: String, original):
 		return def.get("default")
 	return def.get("default")
 
+func _report_non_finite(node: Dictionary, dname, call: Dictionary, from_let: bool) -> void:
+	# The reference clones let expressions through JSON before substitution.
+	var source = node
+	if from_let:
+		source = node.duplicate()
+		source["value"] = null
+	var got = "null" if from_let else _js_value_string(source.get("value"))
+	_push_diag("S002", source, "Argument out of range for '%s' in %s() (got %s, requires a finite number)" % [dname, call.get("name"), got])
+
 func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: Dictionary, args: Dictionary):
 	if node is Dictionary and node.get("type") == "String":
 		_push_diag("S001", node, "String literal not allowed for numeric parameter '%s' - strings are only valid for type: \"string\" parameters" % [dname])
@@ -1764,6 +1790,11 @@ func _resolve_numeric_arg(node, def: Dictionary, dname, call: Dictionary, spec: 
 			if node.has("_varRef"):
 				int_val = {"_varRef": node["_varRef"], "value": int_val}
 			return int_val
+		if not (raw_val is float or raw_val is int) or not is_finite(float(raw_val)):
+			_report_non_finite(node, dname, call, node.has("_varRef"))
+			if node.has("_varRef"):
+				return {"_varRef": node["_varRef"], "value": def.get("default")}
+			return def.get("default")
 		var value = raw_val
 		var clamped = _clamp(value, def.get("min"), def.get("max"))
 		if clamped != value:
