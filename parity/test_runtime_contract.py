@@ -27,6 +27,92 @@ class RuntimeContractTests(unittest.TestCase):
                 timeout=30,
             )
 
+    def test_invalid_uniform_set_stops_draw_and_releases_transients(self):
+        result = self._run_godot_script('''
+            extends SceneTree
+
+            class Device:
+                var freed := []
+                var draws := 0
+                var copies := 0
+                var sets := 0
+                var accept := false
+                func framebuffer_create(_attachments):
+                    return rid_from_int64(1)
+                func framebuffer_get_format(_fb):
+                    return 0
+                func uniform_buffer_create(_size, _bytes):
+                    return rid_from_int64(2)
+                func uniform_set_create(_bindings, _shader, _set):
+                    sets += 1
+                    return rid_from_int64(8) if accept else RID()
+                func free_rid(handle):
+                    freed.append(handle.get_id())
+                func draw_list_begin(_fb, _flags, _clears):
+                    draws += 1
+                    return 0
+                func draw_list_bind_render_pipeline(_dl, _pipeline): pass
+                func draw_list_bind_uniform_set(_dl, _set, _index): pass
+                func draw_list_bind_vertex_array(_dl, _vertex): pass
+                func draw_list_draw(_dl, _indices, _count): pass
+                func draw_list_end(): pass
+                func texture_copy(_src, _dst, _a, _b, _size, _c, _d, _e, _f):
+                    copies += 1
+
+            func _init():
+                # The native RenderingDevice cannot be constructed headlessly.
+                # Relax its type and dependent type inference in memory only.
+                var script = GDScript.new()
+                var source = FileAccess.get_file_as_string("res://addons/noisemaker/runtime/nm_backend.gd")
+                script.source_code = source.replace("var rd: RenderingDevice", "var rd").replace(" := ", " = ")
+                if script.reload() != OK:
+                    quit(1)
+                    return
+                var cases = {}
+                for kind in ["effect", "blit", "resize", "mip", "ok"]:
+                    var b = script.new()
+                    var device = Device.new()
+                    device.accept = kind == "ok"
+                    b.rd = device
+                    var key = "blit" if kind == "blit" else "synth/solid/solid"
+                    b._textures["out"] = rid_from_int64(3)
+                    b._tex_dims["out"] = Vector2i(2, 2)
+                    b._tex_fmt["out"] = 0
+                    b._shaders[key] = rid_from_int64(4)
+                    b._samplers[key] = []
+                    b._pipelines["%s:0:1:%d:rep:false" % [key, RenderingDevice.RENDER_PRIMITIVE_TRIANGLES]] = rid_from_int64(5)
+                    b._mip_shader = rid_from_int64(4)
+                    b._mip_pipelines[0] = rid_from_int64(5)
+                    b._mip_scratch[Vector3i(1, 1, 0)] = rid_from_int64(6)
+                    var ok = false
+                    if kind == "resize":
+                        b._resample_tex(b._textures["out"], rid_from_int64(7), Vector2i(2, 2), Vector2i.ONE, 0)
+                    elif kind == "mip":
+                        b._mip_targets.append("out")
+                        b._tex_mip["out"] = 2
+                        b._generate_mipmaps()
+                    else:
+                        ok = b.execute_pass({"passType": "effect" if device.accept else kind, "namespace": "synth", "func": "solid", "outputs": {"color": "out"}})
+                    cases[kind] = [ok, device.sets, device.draws, device.copies, device.freed, b.last_shader_diagnostic]
+                print("SET_RESULT:", JSON.stringify(cases))
+                quit()
+        ''')
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertNotIn("SCRIPT ERROR", output)
+        cases = json.loads(next(line.split(":", 1)[1] for line in result.stdout.splitlines() if line.startswith("SET_RESULT:")))
+        self.assertEqual(cases["ok"][:4], [True, 1, 1, 0])
+        self.assertCountEqual(cases["ok"][4], [1, 2, 8])
+        for kind, key in [("effect", "synth/solid/solid"), ("blit", "blit"), ("resize", "__mip"), ("mip", "__mip")]:
+            with self.subTest(kind=kind):
+                ok, sets, draws, copies, freed, diag = cases[kind]
+                self.assertEqual([ok, sets, draws, copies], [False, 1, 0, 0])
+                self.assertCountEqual(freed, [1] if kind == "blit" else [1, 2])
+                self.assertEqual(diag["code"], "ERR_PIPELINE_CREATE")
+                self.assertEqual(diag["stage"], "uniform-set")
+                self.assertEqual(diag["program"], key)
+                self.assertIn("uniform_set_create", diag["detail"])
+
     def test_let_bound_colors_keep_components_through_keyword_overrides(self):
         result = self._run_godot_script('''
             extends SceneTree

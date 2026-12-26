@@ -1717,17 +1717,36 @@ func _refresh_mip_targets(graph: Dictionary) -> void:
 		else:
 			_mip_targets.append(tex_id)
 
+# A failed binding owns no set RID. Release only this draw's transients.
+func _create_uniform_set(uniforms: Array, shader: RID, fb: RID, ubo: RID, program: String) -> RID:
+	var set0 := rd.uniform_set_create(uniforms, shader, 0)
+	if not set0.is_valid():
+		var detail := "uniform_set_create failed: " + program
+		push_error(detail)
+		last_shader_diagnostic = _shader_diag.make({
+			"code": ShaderDiagnostics.DIAGNOSTIC_CODES["PIPELINE"],
+			"backend": "renderingdevice",
+			"stage": "uniform-set",
+			"program": program,
+			"detail": detail,
+		})
+		if fb.is_valid():
+			rd.free_rid(fb)
+		if ubo.is_valid():
+			rd.free_rid(ubo)
+	return set0
+
 # Render a fullscreen NEAREST resample of `src` (mip level `src_mip`) into `dst`,
 # sampling the source pixel center nearest each destination pixel center (mode 0
 # = next mip level, mode 1 = scaled persistent-texture recreation; both use the
 # same center-nearest pick, matching reference webgpu.js fsMip/fsScale).
 func _draw_resample(src: RID, dst: RID, src_dims: Vector2i, dst_dims: Vector2i,
-		src_mip: int, mode: int) -> void:
+		src_mip: int, mode: int) -> bool:
 	var shader: RID = _mip_shader
 	if not shader.is_valid():
 		shader = _get_shader("__mip", FULLSCREEN_VS, MIP_FS)
 		if not shader.is_valid():
-			return
+			return false
 		_mip_shader = shader
 	var fb := rd.framebuffer_create([dst])
 	var fmt := rd.framebuffer_get_format(fb)
@@ -1757,7 +1776,9 @@ func _draw_resample(src: RID, dst: RID, src_dims: Vector2i, dst_dims: Vector2i,
 	u1.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 	u1.binding = 1
 	u1.add_id(ubo)
-	var set0 := rd.uniform_set_create([u0, u1], shader, 0)
+	var set0 := _create_uniform_set([u0, u1], shader, fb, ubo, "__mip")
+	if not set0.is_valid():
+		return false
 	var dl := rd.draw_list_begin(fb, RenderingDevice.DRAW_CLEAR_COLOR_ALL, PackedColorArray([Color(0, 0, 0, 0)]))
 	rd.draw_list_bind_render_pipeline(dl, pipeline)
 	rd.draw_list_bind_uniform_set(dl, set0, 0)
@@ -1768,6 +1789,7 @@ func _draw_resample(src: RID, dst: RID, src_dims: Vector2i, dst_dims: Vector2i,
 	rd.free_rid(fb)
 	rd.free_rid(set0)
 	rd.free_rid(ubo)
+	return true
 
 # Scratch texture for one mip-level render, cached per (size, format).
 func _scratch_tex(size: Vector2i, fmt: int) -> RID:
@@ -1786,7 +1808,8 @@ func _resample_tex(src: RID, dst: RID, src_dims: Vector2i, dst_dims: Vector2i, f
 			Vector3(dst_dims.x, dst_dims.y, 1), 0, 0, 0, 0)
 	else:
 		var tmp := _scratch_tex(dst_dims, fmt)
-		_draw_resample(src, tmp, src_dims, dst_dims, 0, 1)
+		if not _draw_resample(src, tmp, src_dims, dst_dims, 0, 1):
+			return
 		rd.texture_copy(tmp, dst, Vector3(0, 0, 0), Vector3(0, 0, 0),
 			Vector3(dst_dims.x, dst_dims.y, 1), 0, 0, 0, 0)
 
@@ -1816,10 +1839,9 @@ func _generate_mipmaps() -> void:
 			var sw := _mip_level_size(dims.x, level - 1)
 			var sh := _mip_level_size(dims.y, level - 1)
 			var tmp := _scratch_tex(Vector2i(dw, dh), fmt)
-			if sw == dw * 2 and sh == dh * 2:
-				_draw_resample(rid, tmp, Vector2i(sw, sh), Vector2i(dw, dh), level - 1, 0)
-			else:
-				_draw_resample(rid, tmp, Vector2i(sw, sh), Vector2i(dw, dh), level - 1, 1)
+			var mode := 0 if sw == dw * 2 and sh == dh * 2 else 1
+			if not _draw_resample(rid, tmp, Vector2i(sw, sh), Vector2i(dw, dh), level - 1, mode):
+				break
 			rd.texture_copy(tmp, rid, Vector3(0, 0, 0), Vector3(0, 0, 0),
 				Vector3(dw, dh, 1), 0, level, 0, 0)
 
@@ -3270,7 +3292,9 @@ func execute_pass(p: Dictionary) -> bool:
 			u.add_id(_mip_sampler if external_canvas or _tex_mip.get(read_id, 1) > 1 else _sampler)
 			u.add_id(_resolve_read(tid))
 			set0_uniforms.append(u)
-	var set0 := rd.uniform_set_create(set0_uniforms, shader, 0)
+	var set0 := _create_uniform_set(set0_uniforms, shader, fb, ubo, cache_key)
+	if not set0.is_valid():
+		return false
 
 	var has_viewport: bool = p.get("viewport") is Dictionary
 	var viewport_region := Rect2()
