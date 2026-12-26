@@ -27,7 +27,7 @@ class RuntimeContractTests(unittest.TestCase):
                 timeout=30,
             )
 
-    def test_undeclared_feedback_keeps_current_half_across_recompile(self):
+    def test_feedback_keeps_current_half_across_recompile(self):
         result = self._run_godot_script(r'''
             extends SceneTree
             const Registry = preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
@@ -111,6 +111,41 @@ class RuntimeContractTests(unittest.TestCase):
                 b.allocate_textures({"renderSurface": "o0", "passes": [{"outputs": {"color": "global_o0"}}]})
                 checks["flat"] = b.render_surface_texture() == b._textures.global_o0 \
                     and b.rd.freed.count(pair[0]) == 1 and b.rd.freed.count(pair[1]) == 1
+                var simulation = Compiler.new(registry).build_graph(
+                    "search synth\nreactionDiffusion(seed: 1).write(o0)\nrender(o0)\n")
+                b.screen = Vector2i(64, 32)
+                b.allocate_textures(simulation)
+                var declared = b._pingpong_surfaces(simulation).keys().filter(
+                    func(t): return simulation.textures.has(t))
+                if declared.size() != 1:
+                    quit(2)
+                    return
+                var state = declared[0]
+                var bare = b._pingpong[state]
+                b._begin_frame()
+                var first = b._textures[b._frame_read[bare]]
+                var second = b._textures[b._frame_write[bare]]
+                b.rd.images[second].fill(Color.BLUE)
+                b._update_frame_bindings({"outputs": {"fragColor": state}})
+                b._end_frame()
+                b.allocate_textures(simulation.duplicate(true))
+                b._begin_frame()
+                var active = b._textures[b._frame_read[bare]]
+                checks["declared_order"] = active == second and b._textures[b._frame_write[bare]] == first
+                checks["declared_contents"] = b.rd.images[active].get_pixel(0, 0) == Color.BLUE
+                simulation.textures[state]["mipmaps"] = true
+                b.allocate_textures(simulation)
+                var mip_read = b._textures[b._surfaces[bare].read]
+                var mip_write = b._textures[b._surfaces[bare].write]
+                checks["declared_new_mips"] = b._tex_mip[b._surfaces[bare].read] > 1 \
+                    and b.rd.freed.count(first) == 1 and b.rd.freed.count(second) == 1
+                b.allocate_textures(simulation.duplicate(true))
+                checks["declared_same_mips"] = b._textures[b._surfaces[bare].read] == mip_read \
+                    and b._textures[b._surfaces[bare].write] == mip_write
+                simulation.textures[state]["width"] = 17
+                b.allocate_textures(simulation)
+                checks["declared_resize"] = b._tex_dims[state].x == 17 \
+                    and b.rd.freed.count(mip_read) == 1 and b.rd.freed.count(mip_write) == 1
                 print("PAIR_RESULT:", JSON.stringify(checks))
                 quit(0)
         ''')

@@ -1124,6 +1124,9 @@ func allocate_textures(graph: Dictionary) -> void:
 		_tex_dims[tex_id] = Vector2i(w, h)
 		_tex_fmt[tex_id] = fmt
 		if pp.has(tex_id):
+			var levels := _mip_levels_for(spec, w, h)
+			if _reuse_pingpong(tex_id, levels, previous_surfaces, prev_dims, prev_fmt, prev_mip):
+				continue
 			# Persistent global surfaces preserve contents across recreation
 			# (reference Pipeline.createSurfaces -> recreateTexturePreserving on
 			# BOTH halves). Prior half RIDs are captured before the allocation
@@ -1131,7 +1134,7 @@ func allocate_textures(graph: Dictionary) -> void:
 			var persistent_pp: bool = spec.get("persistent", false) == true and not spec.get("is3D", false)
 			var prior_read: RID = _textures.get(tex_id + "_read", RID())
 			var prior_write: RID = _textures.get(tex_id + "_write", RID())
-			_alloc_pingpong(tex_id, w, h, fmt, _mip_levels_for(spec, w, h), persistent_pp, prior_read, prior_write, prior_dims)
+			_alloc_pingpong(tex_id, w, h, fmt, levels, persistent_pp, prior_read, prior_write, prior_dims)
 		else:
 			var levels := _mip_levels_for(spec, w, h)
 			var persistent: bool = spec.get("persistent", false) == true and not spec.get("is3D", false)
@@ -1191,23 +1194,7 @@ func allocate_textures(graph: Dictionary) -> void:
 		var pp_fmt := _data_format("rgba16f")
 		_tex_dims[tex_id] = pp_dims
 		_tex_fmt[tex_id] = pp_fmt
-		# Keep the complete matching pair and its last frame's read/write order
-		# across recompiles (Pipeline.createSurfaces). The parent stores size
-		# and format for both halves; mip counts belong to the halves.
-		var bare: String = tex_id.trim_prefix("global_")
-		var prior: Dictionary = previous_surfaces.get(bare, {})
-		var read_id: String = prior.get("read", "")
-		var write_id: String = prior.get("write", "")
-		var read_rid: RID = _textures.get(read_id, RID())
-		var write_rid: RID = _textures.get(write_id, RID())
-		if prev_dims.get(tex_id) == pp_dims and prev_fmt.get(tex_id) == pp_fmt \
-				and prev_mip.get(read_id) == 1 and prev_mip.get(write_id) == 1 \
-				and read_rid.is_valid() and write_rid.is_valid() and read_rid != write_rid \
-				and _owned_textures.has(read_rid) and _owned_textures.has(write_rid):
-			_surfaces[bare] = prior
-			_pingpong[tex_id] = bare
-			_tex_mip[read_id] = 1
-			_tex_mip[write_id] = 1
+		if _reuse_pingpong(tex_id, 1, previous_surfaces, prev_dims, prev_fmt, prev_mip):
 			continue
 		_alloc_pingpong(tex_id, pp_dims.x, pp_dims.y, pp_fmt, 1)
 	# Read-before-write surfaces persist their final frame bindings at
@@ -1662,6 +1649,29 @@ func _pingpong_surfaces(graph: Dictionary) -> Dictionary:
 			if t != "none" and t.begins_with("global_") and first_write.has(t) and i <= first_write[t]:
 				out[t] = true
 	return out
+
+# Pipeline.createSurfaces keeps a complete matching pair in its last frame's
+# read/write order. Size and format belong to the parent, mip counts to each half.
+func _reuse_pingpong(tex_id: String, levels: int, previous_surfaces: Dictionary,
+		prev_dims: Dictionary, prev_fmt: Dictionary, prev_mip: Dictionary) -> bool:
+	if prev_dims.get(tex_id) != _tex_dims[tex_id] or prev_fmt.get(tex_id) != _tex_fmt[tex_id]:
+		return false
+	var bare := tex_id.trim_prefix("global_")
+	var prior: Dictionary = previous_surfaces.get(bare, {})
+	var read_id: String = prior.get("read", "")
+	var write_id: String = prior.get("write", "")
+	if prev_mip.get(read_id) != levels or prev_mip.get(write_id) != levels:
+		return false
+	var read_rid: RID = _textures.get(read_id, RID())
+	var write_rid: RID = _textures.get(write_id, RID())
+	if not read_rid.is_valid() or not write_rid.is_valid() or read_rid == write_rid \
+			or not _owned_textures.has(read_rid) or not _owned_textures.has(write_rid):
+		return false
+	_surfaces[bare] = prior
+	_pingpong[tex_id] = bare
+	_tex_mip[read_id] = levels
+	_tex_mip[write_id] = levels
+	return true
 
 func _alloc_pingpong(tex_id: String, w: int, h: int, fmt: int, mip_levels: int = 1,
 		persistent: bool = false, prior_read: RID = RID(), prior_write: RID = RID(),
