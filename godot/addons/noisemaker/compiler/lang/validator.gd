@@ -166,6 +166,8 @@ func validate(ast: Dictionary) -> Dictionary:
 	}
 	if ast.get("seed") is Dictionary:
 		result["seed"] = ast["seed"].get("value")
+	if ast.get("gamut") is Dictionary:
+		result["gamut"] = ast["gamut"].get("value")
 	if _program_shaders != null:
 		result["shaders"] = _program_shaders
 	if ast.get("migration") is Dictionary:

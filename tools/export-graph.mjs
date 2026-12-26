@@ -311,6 +311,7 @@ export function normalizeGraph (graph, defineMap) {
     id: graph.id,
     source: graph.source,
     renderSurface: graph.renderSurface ?? null,
+    ...(graph.gamut != null ? { gamut: graph.gamut } : {}),
     passes: (graph.passes || []).map(p => normalizePass(p, programs, defineMap)),
     allocations: mapToObject(graph.allocations),
     textures: mapToObject(graph.textures),

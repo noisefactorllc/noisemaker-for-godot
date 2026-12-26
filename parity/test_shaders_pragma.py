@@ -26,6 +26,67 @@ class ShadersPragmaTests(unittest.TestCase):
                 timeout=30,
             )
 
+    def test_gamut_header_and_graph(self):
+        script = r"""
+            extends SceneTree
+
+            const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Validator := preload("res://addons/noisemaker/compiler/lang/validator.gd")
+            const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+            const Orchestrator := preload("res://addons/noisemaker/compiler/graph/orchestrator.gd")
+
+            func _init() -> void:
+                var parser := Parser.new()
+                var head := "search synth\n"
+                var body := "noise().write(o0)\nrender(o0)"
+                var src := head + "// color\ngamut p3;; seed 7\n" + body
+                var ast := parser.parse_tokens(Lexer.lex(src))
+                if parser.last_diagnostic != null or ast.get("gamut") != {"value": "p3", "loc": {"line": 3, "col": 1}}:
+                    print("FAIL gamut AST ", parser.last_diagnostic)
+                    quit(1); return
+                if ast.get("directiveComments", {}).get("gamut") != ["// color"]:
+                    print("FAIL gamut comments")
+                    quit(1); return
+                var reg := EffectRegistry.new()
+                reg.load_all()
+                var validated := Validator.new(reg).validate(ast)
+                var orch := Orchestrator.new(reg)
+                var graph := orch.build_graph(src)
+                if validated.get("gamut") != "p3" or graph.get("gamut") != "p3" or graph.get("seed") != 7:
+                    print("FAIL gamut pass-through ", graph.get("compileError"))
+                    quit(1); return
+                var plain := parser.parse_tokens(Lexer.lex(head + body))
+                if plain.has("gamut") or Validator.new(reg).validate(plain).has("gamut") or orch.build_graph(head + body).get("gamut") != null:
+                    print("FAIL gamut leaked into another program")
+                    quit(1); return
+                for stmt in ["gamut().write(o0)", "gamut.noise().write(o0)"]:
+                    parser.parse_tokens(Lexer.lex(head + stmt))
+                    if parser.last_diagnostic != null and parser.last_diagnostic.code == "P012":
+                        print("FAIL directive lookahead ", stmt)
+                        quit(1); return
+                for item in [
+                    ["gamut p3\n" + head + body, 1, 1],
+                    [head + "gamut srgb\n" + body, 2, 7],
+                    [head + "gamut 3\n" + body, 2, 7],
+                    [head + "gamut\n" + body, 3, 1],
+                    [head + "gamut p3\ngamut p3\n" + body, 3, 1],
+                    [head + "let x = 1\ngamut p3\n" + body, 3, 1],
+                    [head + "camera()\ngamut p3\n" + body, 3, 1],
+                    [head + "noise().write(o0)\ngamut p3\nrender(o0)", 3, 1],
+                ]:
+                    parser.parse_tokens(Lexer.lex(item[0]))
+                    var d = parser.last_diagnostic
+                    if d == null or d.code != "P012" or d.location != {"line": item[1], "column": item[2]}:
+                        print("FAIL P012 ", item, " ", d)
+                        quit(1); return
+                print("PASS gamut")
+                quit(0)
+        """
+        result = self._run_godot_script(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS gamut", result.stdout)
+
     def test_three_precisions_and_p014_rejections(self):
         script = """
             extends SceneTree

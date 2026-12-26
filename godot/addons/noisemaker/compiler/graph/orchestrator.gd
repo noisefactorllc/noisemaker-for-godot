@@ -124,6 +124,8 @@ func build_graph(source: String, options: Dictionary = {}) -> Dictionary:
 	}
 	if validated.has("seed"):
 		graph["seed"] = validated["seed"]
+	if validated.has("gamut"):
+		graph["gamut"] = validated["gamut"]
 	if validated.has("shaders"):
 		graph["shaders"] = validated["shaders"]
 	var normalized := _normalize_graph(graph, active_reg)
@@ -262,6 +264,8 @@ func _normalize_graph(graph: Dictionary, active_reg = null) -> Dictionary:
 	}
 	if graph.has("seed"):
 		normalized["seed"] = graph["seed"]
+	if graph.has("gamut"):
+		normalized["gamut"] = graph["gamut"]
 	if graph.has("shaders"):
 		normalized["shaders"] = graph["shaders"]
 	return normalized

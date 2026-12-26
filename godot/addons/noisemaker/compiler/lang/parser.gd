@@ -53,6 +53,7 @@ var strict_subchain_arguments: bool = false
 var programSearchOrder            # null until a search directive is parsed
 var programSeed                   # null until a seed directive is parsed: {value, loc}
 var programShaders                # null until a shaders directive is parsed
+var programGamut                  # null until a gamut directive is parsed: {value, loc}
 var programMigration              # null until a migration directive is parsed: {value, loc}
 var programNamespace: Dictionary  # {imports:[], default:null}
 var last_diagnostic = null
@@ -82,6 +83,7 @@ func parse_tokens(toks: Array, opts: Dictionary = {}) -> Dictionary:
 	programSearchOrder = null
 	programSeed = null
 	programShaders = null
+	programGamut = null
 	programMigration = null
 	programNamespace = {"imports": [], "default": null}
 	if not _normalize_tokens():
@@ -518,6 +520,7 @@ func _parse_program() -> Dictionary:
 	var vars: Array = []
 	var render = null
 	var trailing_comments: Array = []
+	var gamut_comments: Array = []
 	var camera_statements: Array = []
 
 	while _peek().type != "EOF" and not _err:
@@ -532,6 +535,12 @@ func _parse_program() -> Dictionary:
 			_parse_seed_directive(plans.size() > 0 or vars.size() > 0 or camera_statements.size() > 0 or render != null)
 			if _err:
 				break
+			continue
+		if _is_gamut_directive_start():
+			_parse_gamut_directive(plans.size() > 0 or vars.size() > 0 or camera_statements.size() > 0 or render != null)
+			if _err:
+				break
+			gamut_comments = leading_comments
 			continue
 		if _is_migration_directive_start():
 			_parse_migration_directive(plans.size() > 0 or vars.size() > 0 or camera_statements.size() > 0 or render != null)
@@ -617,6 +626,10 @@ func _parse_program() -> Dictionary:
 	var program := {"type": "Program", "plans": plans, "render": render}
 	if programSeed != null:
 		program["seed"] = programSeed
+	if programGamut != null:
+		program["gamut"] = programGamut
+		if not gamut_comments.is_empty():
+			program["directiveComments"] = {"gamut": gamut_comments}
 	if programMigration != null:
 		program["migration"] = programMigration
 	if programShaders != null:
@@ -681,6 +694,34 @@ func _parse_seed_directive(has_body_statements: bool) -> void:
 		return
 	_advance()
 	programSeed = {"value": parsed_val, "loc": {"line": _get_token_prop(kw, "line"), "col": _get_token_prop(kw, "col")}}
+	while _peek().type == "SEMICOLON":
+		_advance()
+
+# Leave calls and member expressions named gamut to the statement parser.
+func _is_gamut_directive_start() -> bool:
+	var tok = _peek()
+	if _get_token_prop(tok, "type", "") != "IDENT" or _get_token_prop(tok, "lexeme", "") != "gamut":
+		return false
+	var next_type := _type_at(current + 1)
+	return next_type != "LPAREN" and next_type != "DOT"
+
+func _parse_gamut_directive(has_body_statements: bool) -> void:
+	var kw = _advance()
+	if programGamut != null:
+		_record_diagnostic("P012", "Only one gamut directive is allowed per program %s" % [_format_coords(kw)], kw)
+		return
+	if has_body_statements:
+		_record_diagnostic("P012", "'gamut' directive must appear before other statements %s" % [_format_coords(kw)], kw)
+		return
+	if programSearchOrder == null:
+		_record_diagnostic("P012", "'gamut' directive must follow the search directive %s" % [_format_coords(kw)], kw)
+		return
+	var value_token = _peek()
+	if _get_token_prop(value_token, "type", "") != "IDENT" or _get_token_prop(value_token, "lexeme", "") != "p3":
+		_record_diagnostic("P012", "The gamut must be p3 %s" % [_format_coords(value_token)], value_token)
+		return
+	_advance()
+	programGamut = {"value": "p3", "loc": {"line": _get_token_prop(kw, "line"), "col": _get_token_prop(kw, "col")}}
 	while _peek().type == "SEMICOLON":
 		_advance()
 

@@ -13,9 +13,9 @@ static func _strip_internal_keys(val):
 		for k in val:
 			if k == "subchainArgumentDiagnostics":
 				continue
-			# The reference stores the let's statement order non-enumerable
-			# (unparse-only); keep it out of the dumped AST the same way.
-			if k == "planIndex" or k == "varsBefore":
+			# The reference keeps statement order and directive comments
+			# non-enumerable for the unparser.
+			if k == "planIndex" or k == "varsBefore" or k == "directiveComments":
 				continue
 			if k == "position" and (val[k] is Dictionary and val[k].has("start") and val[k].has("end")):
 				continue
