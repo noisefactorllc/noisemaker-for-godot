@@ -140,6 +140,7 @@ class ShadersPragmaTests(unittest.TestCase):
                     "shaders 1\\nsearch synth\\nnoise().write(o0)\\nrender(o0)",
                     "search synth\\nshaders 1\\nshaders 1.0\\nnoise().write(o0)\\nrender(o0)",
                     "search synth\\nshaders 2\\nnoise().write(o0)\\nrender(o0)",
+                    "search synth\\nshaders 99\\nnoise().write(o0)\\nrender(o0)",
                     "search synth\\nshaders 1.0.01\\nnoise().write(o0)\\nrender(o0)",
                     "search synth\\nshaders 1. 0\\nnoise().write(o0)\\nrender(o0)",
                     "search synth\\nshaders\\nnoise().write(o0)\\nrender(o0)",
@@ -150,6 +151,14 @@ class ShadersPragmaTests(unittest.TestCase):
                     if p.last_diagnostic == null or p.last_diagnostic.get("code") != "P014":
                         print("FAIL expected P014 for: ", bad, " got=", p.last_diagnostic)
                         quit(1); return
+
+                # Unsupported edition fails at the version token: line 2 (after `search`), col 9.
+                var pe := Parser.new()
+                pe.parse_tokens(Lexer.lex("search synth\\nshaders 99\\nnoise().write(o0)\\nrender(o0)"))
+                var pe_diag = pe.last_diagnostic
+                if pe_diag == null or pe_diag.get("code") != "P014" or pe_diag.get("location") != {"line": 2, "column": 9}:
+                    print("FAIL expected P014 at version token for shaders 99 got=", pe_diag)
+                    quit(1); return
 
                 print("SHADERS_PRAGMA: PASS")
                 quit(0)
