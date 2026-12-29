@@ -163,6 +163,125 @@ class StateScopeTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("STATE_SCOPE: PASS", res.stdout)
 
+    def test_labelled_feedback_binds_textures_across_inserted_output(self):
+        script = """
+            extends SceneTree
+
+            const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Validator := preload("res://addons/noisemaker/compiler/lang/validator.gd")
+            const Expander := preload("res://addons/noisemaker/compiler/graph/expander.gd")
+            const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+
+            func _expand(src: String, reg) -> Dictionary:
+                var p := Parser.new()
+                var ast := p.parse_tokens(Lexer.lex(src))
+                var v := Validator.new(reg).validate(ast)
+                if not v["diagnostics"].is_empty():
+                    return {"_diag": v["diagnostics"]}
+                return Expander.new(reg).expand(v)
+
+            func _feedback_passes_for_step(graph: Dictionary, expected_step: int) -> Dictionary:
+                var main_pass: Dictionary = {}
+                var copy_pass: Dictionary = {}
+                var count := 0
+                for p in graph.get("passes", []):
+                    if p.get("effectFunc") == "feedback" and int(p.get("stepIndex", -1)) == expected_step:
+                        count += 1
+                        if p.get("name") == "main":
+                            main_pass = p
+                        elif p.get("name") == "feedback":
+                            copy_pass = p
+                return {"count": count, "main": main_pass, "copy": copy_pass}
+
+            func _check_feedback_binding(
+                tag: String,
+                graph: Dictionary,
+                expected_step: int,
+                expected_state_id,
+                expected_tex: String,
+                label: String
+            ) -> bool:
+                if graph.has("_diag"):
+                    print("FAIL ", tag, " diags ", graph["_diag"])
+                    return false
+                var specs: Dictionary = graph.get("textureSpecs", {})
+                if not specs.has(expected_tex):
+                    print("FAIL ", tag, " missing textureSpec ", expected_tex, " in ", specs.keys())
+                    return false
+                var fb := _feedback_passes_for_step(graph, expected_step)
+                if fb["count"] != 2 or fb["main"].is_empty() or fb["copy"].is_empty():
+                    print("FAIL ", tag, " feedback passes at step ", expected_step, " ", fb)
+                    return false
+                var main_p: Dictionary = fb["main"]
+                var copy_p: Dictionary = fb["copy"]
+                if main_p.get("stateId") != expected_state_id or copy_p.get("stateId") != expected_state_id:
+                    print("FAIL ", tag, " stateId mismatch ", main_p.get("stateId"), " / ", copy_p.get("stateId"))
+                    return false
+                if main_p.get("inputs", {}).get("selfTex") != expected_tex:
+                    print("FAIL ", tag, " main selfTex ", main_p.get("inputs"))
+                    return false
+                if copy_p.get("outputs", {}).get("fragColor") != expected_tex:
+                    print("FAIL ", tag, " copy fragColor ", copy_p.get("outputs"))
+                    return false
+                var ekeys: Dictionary = graph.get("elementKeys", {})
+                if label != "":
+                    var entry: Dictionary = ekeys.get(label, {})
+                    if entry.get("key") != expected_state_id or entry.get("op") != "filter.feedback":
+                        print("FAIL ", tag, " elementKeys entry ", label, " ", entry)
+                        return false
+                    if entry.get("state", {}).get("_selfTex") != expected_tex:
+                        print("FAIL ", tag, " elementKeys._selfTex ", entry)
+                        return false
+                elif not ekeys.is_empty():
+                    print("FAIL ", tag, " expected empty elementKeys ", ekeys)
+                    return false
+                return true
+
+            func _init() -> void:
+                var reg := EffectRegistry.new()
+                reg.load_all()
+
+                var hero_id := "id_hero@filter.feedback"
+                var hero_tex := hero_id + "__selfTex"
+                var other_id := "id_other@filter.feedback"
+                var other_tex := other_id + "__selfTex"
+                if hero_tex == other_tex:
+                    print("FAIL expected distinct history keys")
+                    quit(1); return
+
+                var g_alone := _expand('search synth, filter\\nnoise().feedback(_id: "hero").write(o0)\\nrender(o0)', reg)
+                if not _check_feedback_binding("hero_alone", g_alone, 1, hero_id, hero_tex, "hero"):
+                    quit(1); return
+
+                var g_shifted := _expand('search synth, filter\\nnoise().write(o1)\\nnoise().feedback(_id: "hero").write(o0)\\nrender(o0)', reg)
+                if not _check_feedback_binding("hero_reordered", g_shifted, 3, hero_id, hero_tex, "hero"):
+                    quit(1); return
+
+                var g_both := _expand('search synth, filter\\nnoise().feedback(_id: "other").write(o1)\\nnoise().feedback(_id: "hero").write(o0)\\nrender(o0)', reg)
+                if not _check_feedback_binding("both_other", g_both, 1, other_id, other_tex, "other"):
+                    quit(1); return
+                if not _check_feedback_binding("both_hero", g_both, 4, hero_id, hero_tex, "hero"):
+                    quit(1); return
+                if g_both.get("elementKeys", {}).size() != 2:
+                    print("FAIL both elementKeys count ", g_both.get("elementKeys"))
+                    quit(1); return
+
+                var g_unlabelled_alone := _expand('search synth, filter\\nnoise().feedback().write(o0)\\nrender(o0)', reg)
+                if not _check_feedback_binding("unlabelled_alone", g_unlabelled_alone, 1, null, "node_1__selfTex", ""):
+                    quit(1); return
+
+                var g_unlabelled_shifted := _expand('search synth, filter\\nnoise().write(o1)\\nnoise().feedback().write(o0)\\nrender(o0)', reg)
+                if not _check_feedback_binding("unlabelled_reordered", g_unlabelled_shifted, 3, null, "node_3__selfTex", ""):
+                    quit(1); return
+
+                print("FEEDBACK_LABEL_SCOPE: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("FEEDBACK_LABEL_SCOPE: PASS", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
