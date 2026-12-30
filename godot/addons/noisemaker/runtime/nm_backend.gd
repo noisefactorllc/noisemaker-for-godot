@@ -227,7 +227,9 @@ var _pingpong := {}        # global texId -> bareName (the double-buffered set)
 var _black_tex: RID        # 1x1 zero texture bound for "none" inputs (reference BlackTex)
 var _samplers := {}        # shader cache_key -> [{"name":String,"binding":int}]
 var _sampler_re: RegEx
-var _state_node_re: RegEx  # matches particle state-node surface names (isStateSurface)
+# Matches particle state-node surface names (isStateSurface). Compiled at
+# declaration so the predicate is usable before setup() (plan/capture paths).
+var _state_node_re := RegEx.create_from_string("^(xyz|vel|rgba|points_trail)_node_\\d+$")
 var _audio_waveform := PackedFloat32Array()
 var _audio_spectrum := PackedFloat32Array()
 var _audio_layouts := {}
@@ -343,8 +345,6 @@ func setup(p_rd: RenderingDevice, p_addon_dir: String, p_screen: Vector2i) -> vo
 	# strips unused samplers, so only declared+used names may be bound.
 	_sampler_re = RegEx.new()
 	_sampler_re.compile("binding\\s*=\\s*(\\d+)\\s*\\)\\s*uniform\\s+sampler2D\\s+(\\w+)")
-	_state_node_re = RegEx.new()
-	_state_node_re.compile("^(xyz|vel|rgba|points_trail)_node_\\d+$")
 	var verts := PackedFloat32Array([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0])
 	var vb := verts.to_byte_array()
 	var vbuf := rd.vertex_buffer_create(vb.size(), vb)
