@@ -17,3 +17,6 @@ __pycache__/
 # OS
 .DS_Store
 parity/.venv/
+
+# Test-harness scratch (parity/test_ensure_compare_python.py fallback TMPDIR)
+.test-tmp/

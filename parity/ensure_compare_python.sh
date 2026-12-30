@@ -71,6 +71,8 @@ bound () { # $1 = milliseconds; rest = command; escalates like run.sh's bound_ms
 }
 _provision_log="$_compare_root/parity/out/venv-provision.log"
 mkdir -p "$_compare_root/parity/out" 2>/dev/null || true
+# Truncate here, not earlier: both early returns above leave an existing venv's
+# log alone, so a stale tail can only ever be read by the failure path below.
 : > "$_provision_log" 2>/dev/null || true
 # uv bootstraps a venv without ensurepip, which some check hosts lack; try it
 # first and fall back to python3 -m venv.
