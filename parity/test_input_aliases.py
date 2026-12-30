@@ -84,5 +84,37 @@ class InputAliasesTests(unittest.TestCase):
         self.assertIn("INPUT_ALIASES: PASS", res.stdout)
 
 
+    def test_split_rename_and_empty_op_boundaries(self):
+        script = """
+            extends SceneTree
+
+            const Migration := preload("res://addons/noisemaker/compiler/lang/migration.gd")
+
+            func _init() -> void:
+                # splitParam lookups resolve through the origin op's renameParam chain
+                if Migration.draw_key_split_param_name("classicNoisedeck.noise", "filter.palette", "index") != "palette":
+                    print("FAIL split index"); quit(1); return
+                if Migration.draw_key_split_param_name("classicNoisedeck.noise", "filter.palette", "rotation") != "cyclePalette":
+                    print("FAIL split rotation"); quit(1); return
+                # A target with no splitParam entry passes the param through unchanged
+                if Migration.draw_key_split_param_name("classicNoisedeck.cellNoise", "filter.invert", "whatever") != "whatever":
+                    print("FAIL split passthrough"); quit(1); return
+                if not Migration.renamed_input_aliases_for("classicNoisedeck.shapes").is_empty():
+                    print("FAIL aliases shapes"); quit(1); return
+                if Migration.renamed_input_aliases_for("classicNoisedeck.cellNoise") != {"smooth": "cellSmooth"}:
+                    print("FAIL aliases cellNoise"); quit(1); return
+                # Empty / unmoved ops are inert rather than cyclic
+                if Migration.draw_key_effect_name("") != "" or Migration.moved_effect_target("") != null:
+                    print("FAIL empty op"); quit(1); return
+                if Migration.moved_effect_target("nope.nope") != null:
+                    print("FAIL unmoved unknown op"); quit(1); return
+                print("INPUT_ALIAS_BOUNDARIES: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("INPUT_ALIAS_BOUNDARIES: PASS", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

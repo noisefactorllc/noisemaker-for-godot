@@ -259,5 +259,55 @@ class InlineStartersTests(unittest.TestCase):
         self.assertIn("INLINE_SOLID_REPLACES_VOLUME: PASS", res.stdout)
 
 
+    def test_inline_starter_positional_and_double_authored_binding(self):
+        script = """
+            extends SceneTree
+
+            const Lexer := preload("res://addons/noisemaker/compiler/lang/lexer.gd")
+            const Parser := preload("res://addons/noisemaker/compiler/lang/parser.gd")
+            const Validator := preload("res://addons/noisemaker/compiler/lang/validator.gd")
+            const Expander := preload("res://addons/noisemaker/compiler/graph/expander.gd")
+            const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
+
+            func _expand(src: String, reg) -> Dictionary:
+                var v := Validator.new(reg).validate(Parser.new().parse_tokens(Lexer.lex(src)))
+                if not v["diagnostics"].is_empty():
+                    print("FAIL diags ", v["diagnostics"])
+                return Expander.new(reg).expand(v)
+
+            func _init() -> void:
+                var reg := EffectRegistry.new()
+                reg.load_all()
+                reg._register_effect({
+                    "name": "starterTwoSurf", "func": "starterTwoSurf", "namespace": "user", "starter": true,
+                    "globals": {
+                        "firstTex": {"type": "surface", "default": "none", "colorModeUniform": "firstActive"},
+                        "secondTex": {"type": "surface", "default": "none", "colorModeUniform": "secondActive"},
+                    },
+                    "passes": [
+                        {"name": "p", "program": "main", "inputs": {"a": "firstTex", "b": "secondTex"}, "outputs": {"fragColor": "outputTex"}},
+                    ],
+                })
+
+                # Positional surface arg fills firstTex; upstream then binds only secondTex
+                var p4: Dictionary = _expand("search synth, user\\nnoise().starterTwoSurf(read(o1)).write(o0)\\nrender(o0)", reg)["passes"][1]
+                if p4["inputs"]["a"] != "global_o1" or p4["inputs"]["b"] != "node_0_out":
+                    print("FAIL positional binding ", p4)
+                    quit(1); return
+
+                # Both surfaces authored: upstream is not attached to either
+                var p3: Dictionary = _expand("search synth, user\\nnoise().starterTwoSurf(firstTex: read(o1), secondTex: read(o2)).write(o0)\\nrender(o0)", reg)["passes"][1]
+                if p3["inputs"]["a"] != "global_o1" or p3["inputs"]["b"] != "global_o2":
+                    print("FAIL double authored ", p3)
+                    quit(1); return
+
+                print("INLINE_STARTER_BOUNDARIES: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("INLINE_STARTER_BOUNDARIES: PASS", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
