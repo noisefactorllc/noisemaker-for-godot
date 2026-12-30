@@ -43,9 +43,16 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 	# must still end as a named 124 inside the caller's deadline, not burn
 	# the engine command's whole deadline silently.
 	bound_ms () { # $1 = milliseconds; rest = command
-		if command -v timeout >/dev/null 2>&1; then timeout -k 10 "$(( $1 / 1000 ))" "${@:2}"; rc=$?
-		elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 10 "$(( $1 / 1000 ))" "${@:2}"; rc=$?
-		else BOUND_MS="$1" node -e '
+		# Only leading digits reach the arithmetic and the result is clamped
+		# to 1s: a zero-padded or fractional request is an invalid literal
+		# there (the helper would abort), and a zero/negative one becomes
+		# timeout(1)'s no-limit or an invalid option instead of a bound.
+		local ms="${1%%[!0-9]*}" secs
+		secs=$(( 10#${ms:-0} / 1000 ))
+		if [ "$secs" -lt 1 ]; then secs=1; fi
+		if command -v timeout >/dev/null 2>&1; then timeout -k 10 "$secs" "${@:2}"; rc=$?
+		elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 10 "$secs" "${@:2}"; rc=$?
+		else BOUND_MS="$(( secs * 1000 ))" node -e '
 		  const { spawn } = require("child_process")
 		  const posix = process.platform !== "win32"
 		  const child = spawn(process.argv[1], process.argv.slice(2), { stdio: "inherit", detached: posix })
@@ -61,7 +68,7 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 		  const timer = setTimeout(() => stop(124), Number(process.env.BOUND_MS))
 		  process.on("SIGINT", () => stop(130))
 		  process.on("SIGTERM", () => stop(143))
-		  child.on("error", () => { result = 124; clearTimeout(timer) })
+		  child.on("error", error => { result = error?.code === "ENOENT" ? 127 : 126; clearTimeout(timer) })
 		  child.on("close", code => { clearTimeout(timer); process.exitCode = result ?? code ?? 124 })
 		  ' "${@:2}"; rc=$?
 		fi

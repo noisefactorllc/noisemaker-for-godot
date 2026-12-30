@@ -33,6 +33,58 @@ def _extract(script: Path) -> str:
     return m.group(0)
 
 
+def _exec_ok(directory: str) -> bool:
+    """True when a chmod +x stub in directory actually runs."""
+    probe = os.path.join(directory, "probe")
+    Path(probe).write_text("#!/bin/sh\nexit 0\n")
+    os.chmod(probe, 0o755)
+    try:
+        return subprocess.run([probe], capture_output=True, timeout=30).returncode == 0
+    except OSError:
+        return False
+
+
+def _tmp_root():
+    """A scratch directory whose files can be executed, or None.
+
+    TMPDIR is a noexec mount on some CI hosts, which would make every stub
+    launcher fail with 126 instead of exercising the bound. Probe each
+    candidate rather than trusting TMPDIR to be usable.
+    """
+    candidates = [os.environ.get("NM_TEST_TMPDIR"), tempfile.gettempdir(),
+                  os.path.join(str(ROOT), ".test-tmp"), "/var/tmp", "/dev/shm",
+                  os.getcwd()]
+    seen = set()
+    for parent in candidates:
+        if not parent:
+            continue
+        parent = os.path.abspath(parent)
+        if parent in seen:
+            continue
+        seen.add(parent)
+        try:
+            os.makedirs(parent, exist_ok=True)
+            directory = tempfile.mkdtemp(dir=parent)
+        except OSError:
+            continue
+        if _exec_ok(directory):
+            return directory
+        shutil.rmtree(directory, ignore_errors=True)
+    return None
+
+
+class _ScratchTestCase(unittest.TestCase):
+    """A test case whose scratch directory can execute its stub launchers."""
+
+    def scratch(self):
+        root = _tmp_root()
+        if root is None:
+            raise unittest.SkipTest(
+                "no executable temp directory; set NM_TEST_TMPDIR to an exec mount")
+        self.addCleanup(shutil.rmtree, root, True)
+        return tempfile.TemporaryDirectory(dir=root)
+
+
 def _extract_named(script: Path, name: str) -> str:
     """Return a bound function's text, also when it is defined indented."""
     src = script.read_text()
@@ -42,7 +94,7 @@ def _extract_named(script: Path, name: str) -> str:
     return m.group(0)
 
 
-class BoundMsEscalationTests(unittest.TestCase):
+class BoundMsEscalationTests(_ScratchTestCase):
     """The bound must kill a TERM-ignoring child and exit 124."""
 
     def _run_bound(self, script: Path, bound_ms: int, extra_path: str = None,
@@ -92,7 +144,7 @@ class BoundMsEscalationTests(unittest.TestCase):
         self._node_fallback_runs_child(ROOT / "scripts" / "test")
 
     def _node_fallback_runs_child(self, script: Path):
-        with tempfile.TemporaryDirectory() as d:
+        with self.scratch() as d:
             for exe in ("bash", "node"):
                 src = next(Path(p) for p in ("/bin/bash", "/usr/bin/bash")
                            if Path(p).exists()) if exe == "bash" else \
@@ -114,7 +166,7 @@ class BoundMsEscalationTests(unittest.TestCase):
         self.assertLess(elapsed, 40, "node fallback did not end the bound")
 
 
-class NodeFallbackLaunchTests(unittest.TestCase):
+class NodeFallbackLaunchTests(_ScratchTestCase):
     """With no timeout(1) or gtimeout(1) on PATH (a macOS host without
     coreutils), each bound helper falls back to Node. The
     fallback must launch the bounded command and return its exit code, and
@@ -126,7 +178,7 @@ class NodeFallbackLaunchTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             raise unittest.SkipTest("node is not installed")
-        with tempfile.TemporaryDirectory() as d:
+        with self.scratch() as d:
             # PATH holds only a node launcher, written as a regular file.
             launcher = Path(d) / "node"
             launcher.write_text(f'#!/bin/sh\nexec "{node}" "$@"\n')
@@ -172,7 +224,7 @@ class NodeFallbackLaunchTests(unittest.TestCase):
             ("parity/ensure_compare_python.sh", "bound"),
         ]
         for rel, name in helpers:
-            with self.subTest(helper=rel), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(helper=rel), self.scratch() as tmp:
                 root = Path(tmp)
                 launcher = root / "node"
                 launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(node)} "$@"\n')
@@ -208,7 +260,7 @@ class NodeFallbackLaunchTests(unittest.TestCase):
         node = shutil.which("node")
         self.assertIsNotNone(node)
         for sig in [signal.SIGINT, signal.SIGTERM]:
-            with self.subTest(signal=sig), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(signal=sig), self.scratch() as tmp:
                 root = Path(tmp)
                 wrapper_pid = root / "wrapper.pid"
                 leader_pid = root / "leader.pid"
@@ -264,7 +316,167 @@ esac
 """
 
 
-class GateClockTests(unittest.TestCase):
+class BoundErrorContractTests(_ScratchTestCase):
+    """A command that cannot be launched must not be reported as a bound
+    timeout. 124 means "still running when the bound fired", so a mistyped or
+    non-executable engine binary would otherwise be indistinguishable from a
+    stall, and the run would report a false stall instead of a launch error."""
+
+    HELPERS = [
+        ("parity/run.sh", "bound_ms"),
+        ("parity/run_samples.sh", "bound_ms"),
+        ("scripts/parity-summary", "bound_ms"),
+        ("scripts/test", "bound_ms"),
+        ("parity/ensure_compare_python.sh", "bound"),
+    ]
+
+    def _node_only_path(self, d: str) -> str:
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node is not installed")
+        launcher = Path(d) / "node"
+        launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(node)} "$@"\n')
+        launcher.chmod(0o755)
+        return d
+
+    def _rc(self, rel: str, name: str, target: str, path: str) -> str:
+        fn = _extract_named(ROOT / rel, name)
+        cmd = f"{fn}\n{name} 20000 {shlex.quote(target)}\necho RC=$?\n"
+        r = subprocess.run(["/bin/bash", "-c", cmd], capture_output=True,
+                           text=True, timeout=60, env={"PATH": path})
+        return r.stdout + r.stderr
+
+    def test_unlaunchable_command_is_not_reported_as_a_timeout(self):
+        for rel, name in self.HELPERS:
+            with self.subTest(helper=rel, kind="missing"), \
+                    self.scratch() as d:
+                self.assertIn("RC=127", self._rc(rel, name, "/nonexistent/nm-probe",
+                                                 self._node_only_path(d)))
+            with self.subTest(helper=rel, kind="not-executable"), \
+                    self.scratch() as d:
+                target = Path(d) / "present-but-not-executable"
+                target.write_text("#!/bin/sh\nexit 0\n")
+                target.chmod(0o644)
+                self.assertIn("RC=126", self._rc(rel, name, str(target),
+                                                 self._node_only_path(d)))
+
+
+class SubSecondBoundTests(unittest.TestCase):
+    """A bound shorter than one second is still a bound. timeout(1) reads a
+    duration of 0 as "no limit", so truncating the milliseconds to whole
+    seconds would let a sub-second bound run unbounded."""
+
+    def test_sub_second_bound_still_ends_the_command(self):
+        fn = _extract_named(ROOT / "parity" / "run.sh", "bound_ms")
+        cmd = (f"{fn}\nbound_ms 999 /bin/sh -c '/bin/sleep 30'\necho RC=$?\n")
+        start = time.monotonic()
+        r = subprocess.run(["/bin/bash", "-c", cmd], capture_output=True, text=True,
+                           timeout=60, env={"PATH": "/usr/bin:/bin"})
+        elapsed = time.monotonic() - start
+        self.assertIn("RC=124", r.stdout, f"exit: {r.returncode} {r.stderr}")
+        self.assertLess(elapsed, 15, "the sub-second bound did not end the command")
+
+
+class NonPositiveBoundTests(_ScratchTestCase):
+    """A zero (or negative) bound must still bound the command.
+
+    timeout(1) reads a "0" duration as "no limit" and runs the command to
+    completion, so a bound that rounds a sub-second or malformed request down
+    to 0 seconds stops being a bound. Each helper must clamp its computed
+    seconds to at least 1, so the command is still ended as 124.
+    """
+
+    HELPERS = [
+        ("parity/run.sh", "bound_ms"),
+        ("parity/run_samples.sh", "bound_ms"),
+        ("scripts/parity-summary", "bound_ms"),
+        ("scripts/test", "bound_ms"),
+        ("parity/ensure_compare_python.sh", "bound"),
+    ]
+
+    def test_zero_bound_still_ends_the_command(self):
+        # The child dies on TERM, so a bound that really fires ends it in
+        # about a second; an unbounded run would sleep 10s and exit 0.
+        for rel, name in self.HELPERS:
+            with self.subTest(helper=rel), self.scratch() as d:
+                fn = _extract_named(ROOT / rel, name)
+                command = (f"{fn}\n{name} 0 /bin/sh -c '/bin/sleep 10'\n"
+                           "echo RC=$?\n")
+                start = time.monotonic()
+                r = subprocess.run(["/bin/bash", "-c", command],
+                                   capture_output=True, text=True, timeout=60)
+                elapsed = time.monotonic() - start
+                self.assertIn("RC=124", r.stdout,
+                              f"{rel} ran a zero bound unbounded: {r.stdout} {r.stderr}")
+                self.assertLess(elapsed, 8, f"{rel} did not end the zero bound")
+
+    def test_negative_bound_still_ends_the_command(self):
+        for rel, name in self.HELPERS:
+            with self.subTest(helper=rel), self.scratch() as d:
+                fn = _extract_named(ROOT / rel, name)
+                command = (f"{fn}\n{name} -1000 /bin/sh -c '/bin/sleep 10'\n"
+                           "echo RC=$?\n")
+                r = subprocess.run(["/bin/bash", "-c", command],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertIn("RC=124", r.stdout,
+                              f"{rel} ran a negative bound unbounded: {r.stdout} {r.stderr}")
+
+
+class MalformedBoundTests(_ScratchTestCase):
+    """A non-canonical bound argument must not abort the helper.
+
+    The bound's seconds come from shell arithmetic on $1. A zero-padded value
+    such as 0900 is an invalid octal literal to that arithmetic, and a value
+    such as 1.5 or 1e3 is a syntax error: the helper then dies with status 1
+    and stderr noise instead of running (and bounding) the command at all.
+    Only leading digits may reach the arithmetic, and the result must stay a
+    real bound.
+    """
+
+    HELPERS = [
+        ("parity/run.sh", "bound_ms"),
+        ("parity/run_samples.sh", "bound_ms"),
+        ("scripts/parity-summary", "bound_ms"),
+        ("scripts/test", "bound_ms"),
+        ("parity/ensure_compare_python.sh", "bound"),
+    ]
+
+    def _run(self, rel: str, name: str, bound: str, child: str):
+        fn = _extract_named(ROOT / rel, name)
+        cmd = f"{fn}\n{name} {bound} /bin/sh -c {shlex.quote(child)}\necho RC=$?\n"
+        start = time.monotonic()
+        r = subprocess.run(["/bin/bash", "-c", cmd], capture_output=True,
+                           text=True, timeout=60,
+                           env={"PATH": "/usr/bin:/bin:/usr/local/bin"})
+        return r, time.monotonic() - start
+
+    def test_zero_padded_bound_still_runs_the_command(self):
+        for rel, name in self.HELPERS:
+            with self.subTest(helper=rel), self.scratch():
+                r, _ = self._run(rel, name, "0900", "exit 3")
+                self.assertIn("RC=3", r.stdout,
+                              f"{rel} aborted on a zero-padded bound: {r.stderr}")
+                self.assertEqual(r.stderr.strip(), "", r.stderr)
+
+    def test_non_numeric_bound_is_clamped_to_one_second(self):
+        # A value that parses as no digits at all must fall back to the
+        # smallest real bound (1s), not to an unparsed duration.
+        for rel, name in self.HELPERS:
+            with self.subTest(helper=rel), self.scratch():
+                r, elapsed = self._run(rel, name, "abc", "/bin/sleep 20")
+                self.assertIn("RC=124", r.stdout,
+                              f"{rel} lost the bound on a non-numeric request: {r.stderr}")
+                self.assertLess(elapsed, 10, f"{rel} did not end the bound")
+
+    def test_fractional_bound_does_not_abort_the_helper(self):
+        for rel, name in self.HELPERS:
+            with self.subTest(helper=rel), self.scratch():
+                r, _ = self._run(rel, name, "1.5", "exit 3")
+                self.assertIn("RC=3", r.stdout,
+                              f"{rel} aborted on a fractional bound: {r.stderr}")
+
+
+class GateClockTests(_ScratchTestCase):
     """The gate clock must not read the %3N field of date(1)."""
 
     def _faulty_date_path(self, d: str) -> str:
@@ -275,7 +487,7 @@ class GateClockTests(unittest.TestCase):
 
     def test_parity_summary_clock_ignores_a_faulty_fractional_field(self):
         fn = _extract_named(ROOT / "scripts" / "parity-summary", "now_ms")
-        with tempfile.TemporaryDirectory() as d:
+        with self.scratch() as d:
             r = subprocess.run(["bash", "-c", f"{fn}\nnow_ms\n"], capture_output=True,
                                text=True, timeout=60, env={"PATH": self._faulty_date_path(d)})
             real = time.time() * 1000
@@ -287,7 +499,7 @@ class GateClockTests(unittest.TestCase):
         floor, the bound must refuse to launch; a clock that runs behind
         finds time left and launches the command instead."""
         fn = _extract_named(ROOT / "parity" / "ensure_compare_python.sh", "bound")
-        with tempfile.TemporaryDirectory() as d:
+        with self.scratch() as d:
             env = {"PATH": self._faulty_date_path(d),
                    "NM_GATE_DEADLINE_MS": "60000",
                    "NM_GATE_START_MS": str(int(time.time() * 1000) - 47000)}
