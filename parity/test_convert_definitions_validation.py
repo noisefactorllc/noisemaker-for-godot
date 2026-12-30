@@ -179,6 +179,16 @@ class ConvertDefinitionsValidationTests(unittest.TestCase):
         self.assertEqual(converted_pass["storageBuffers"], {"scratch": "node_buf"})
         self.assertNotIn("outputs", converted_pass)
 
+        # An empty-but-present storageTextures object is a declared storage pass:
+        # regeneration must keep it verbatim and still not synthesize outputs
+        # (the "present" test is `!== undefined`, not truthiness).
+        self.write_definition([dict(storage_pass, storageTextures={})])
+        result = self.run_converter("synth/probe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        empty_pass = json.loads((self.output / "synth" / "probe.json").read_text())["passes"][0]
+        self.assertEqual(empty_pass["storageTextures"], {})
+        self.assertNotIn("outputs", empty_pass)
+
         # A pass that declares both outputs and storageTextures keeps outputs.
         self.write_definition([dict(storage_pass, outputs={"color": "outputTex"})])
         result = self.run_converter("synth/probe")
