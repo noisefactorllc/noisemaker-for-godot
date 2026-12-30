@@ -22,6 +22,30 @@ STALL_MESSAGE = (
     "launches fail immediately because the environment cannot run them"
 )
 
+# Signatures of a runner that has no display server at all. The engine prints
+# these and exits non-zero before it can create a window, so a live render
+# assertion would report a false regression against code that never ran.
+NO_DISPLAY_MARKERS = (
+    "all display drivers failed",
+    "Unable to create DisplayServer",
+    "Can't create the Wayland display server",
+    "Could not initialize the Wayland thread",
+    "Unable to open X display",
+    "libXcursor.so.1: cannot open shared object file",
+)
+
+
+def no_display_reason(output):
+    """Return the display-driver signature in `output`, or None.
+
+    Only the named driver-initialisation failures count: a render failure
+    after a display exists must keep failing its assertions.
+    """
+    for marker in NO_DISPLAY_MARKERS:
+        if marker in output:
+            return marker
+    return None
+
 # The operator's per-engine-command cap. A bound above it can never fire
 # before the harness kills the whole step, so it is rejected as malformed.
 ENGINE_CAP_SECONDS = 300

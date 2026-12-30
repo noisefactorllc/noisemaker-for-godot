@@ -715,7 +715,7 @@ func upload_external_texture(tex_id: String, source: Image, flip_y: bool = true)
 	if not rid.is_valid():
 		return false
 	if _textures.has(tex_id):
-		_free_owned(_textures[tex_id])
+		_free_owned(_record_rid(_textures[tex_id]))
 	_textures[tex_id] = rid
 	_external_texture_ids[tex_id] = true
 	_owned_textures[rid] = true
@@ -1134,8 +1134,8 @@ func allocate_textures(graph: Dictionary) -> void:
 			# BOTH halves). Prior half RIDs are captured before the allocation
 			# replaces them; _alloc_pingpong resamples old -> new when opted in.
 			var persistent_pp: bool = spec.get("persistent", false) == true and not spec.get("is3D", false)
-			var prior_read: RID = _textures.get(tex_id + "_read", RID())
-			var prior_write: RID = _textures.get(tex_id + "_write", RID())
+			var prior_read: RID = _record_rid(_textures.get(tex_id + "_read", RID()))
+			var prior_write: RID = _record_rid(_textures.get(tex_id + "_write", RID()))
 			_alloc_pingpong(tex_id, w, h, fmt, levels, persistent_pp, prior_read, prior_write, prior_dims)
 		else:
 			var levels := _mip_levels_for(spec, w, h)
@@ -1148,7 +1148,7 @@ func allocate_textures(graph: Dictionary) -> void:
 			if storage_id != "" and storage_id != tex_id:
 				_tex_mip[tex_id] = 1
 				continue
-			var existing: RID = _textures.get(tex_id, RID())
+			var existing: RID = _record_rid(_textures.get(tex_id, RID()))
 			if levels > 1 and prev_mip.get(tex_id, 1) == levels \
 						and prior_dims == Vector2i(w, h) \
 						and int(prev_fmt.get(tex_id, fmt)) == fmt and existing.is_valid():
@@ -1273,7 +1273,7 @@ func _prune_replaced_textures(previous_texture_ids: Dictionary, active: Dictiona
 		return
 	var active_rids := {}
 	for tex_id in active:
-		var rid: RID = _textures.get(str(tex_id), RID())
+		var rid: RID = _record_rid(_textures.get(str(tex_id), RID()))
 		if rid.is_valid():
 			active_rids[rid] = true
 	var freed := {}
@@ -1283,7 +1283,7 @@ func _prune_replaced_textures(previous_texture_ids: Dictionary, active: Dictiona
 		var base_id: String = str(tex_id).get_slice("_chain_", 0)
 		if base_id == "global_mesh0_positions" or base_id == "global_mesh0_normals":
 			continue
-		var rid: RID = _textures[tex_id]
+		var rid: RID = _record_rid(_textures[tex_id])
 		if not rid.is_valid() or active_rids.has(rid) or freed.has(rid):
 			# A live, foreign or already-released shared record: drop only
 			# this id's alias entry.
@@ -1320,11 +1320,11 @@ func _prune_unreferenced_programs(graph: Dictionary) -> void:
 		var prefix: String = str(key) + ":"
 		for pkey in _pipelines.keys():
 			if str(pkey).begins_with(prefix):
-				var pipeline: RID = _pipelines[pkey]
+				var pipeline: RID = _record_rid(_pipelines[pkey])
 				_pipelines.erase(pkey)
 				if pipeline.is_valid():
 					rd.free_rid(pipeline)
-		var shader: RID = _shaders[key]
+		var shader: RID = _record_rid(_shaders[key])
 		_shaders.erase(key)
 		if shader.is_valid():
 			rd.free_rid(shader)
@@ -1476,7 +1476,7 @@ static func release_regrouped_textures(textures: Dictionary, previous_aliases: D
 	for storage in groups:
 		if _group_unchanged(groups[storage], storage, next_aliases):
 			for m in groups[storage]:
-				var keep: RID = textures.get(m, RID())
+				var keep: RID = _record_rid(textures.get(m, RID()))
 				if keep.is_valid():
 					protected[keep] = true
 	for storage in groups:
@@ -1485,7 +1485,7 @@ static func release_regrouped_textures(textures: Dictionary, previous_aliases: D
 		# Members of one group share a single RID — free each unique RID once.
 		var freed := {}
 		for m in groups[storage]:
-			var rid: RID = textures.get(m, RID())
+			var rid: RID = _record_rid(textures.get(m, RID()))
 			textures.erase(m)
 			if rid.is_valid() and not protected.has(rid) and not freed.has(rid):
 				freed[rid] = true
@@ -1497,6 +1497,21 @@ func _release_regrouped_textures(previous_aliases: Dictionary, next_aliases: Dic
 		func(rid: RID) -> void: _free_owned(rid))
 
 
+# Coerce a cache-map record to an RID, treating anything else as an invalid RID.
+#
+# Every lifecycle walk reads records through this: a map value that is not an
+# RID (a caller- or consumer-supplied map entry, which the static release
+# helpers accept by contract) assigned straight to a typed `RID` raises a
+# script error that ABORTS the enclosing function — the walk stops mid-map and
+# every live RID after the bad key is stranded, unfreed and still reported by
+# tracked_handle_count(). Returning RID() instead keeps the walk whole and
+# makes the malformed record drop only its own entry.
+static func _record_rid(record) -> RID:
+	if record is RID:
+		return record
+	return RID()
+
+
 # Free every unique valid RID value in a map exactly once (pooling aliases and
 # ping-pong bookkeeping can point several ids at one storage texture) and
 # clear the map. Static over an injected map + free callable so the dedupe is
@@ -1505,9 +1520,9 @@ static func release_unique_rids(records: Dictionary, free_rid: Callable) -> void
 	var freed := {}
 	var keys := records.keys()
 	for key in keys:
-		var rid: RID = records[key]
+		var rid: RID = _record_rid(records[key])
 		records.erase(key)
-		if rid is RID and rid.is_valid() and not freed.has(rid):
+		if rid.is_valid() and not freed.has(rid):
 			freed[rid] = true
 			free_rid.call(rid)
 
@@ -1533,7 +1548,7 @@ func tracked_handle_count() -> int:
 	var count := 0
 	for map in [_textures, _depth_textures, _mip_scratch, _shaders, _pipelines, _mip_pipelines]:
 		for key in map:
-			var rid: RID = map[key]
+			var rid: RID = _record_rid(map[key])
 			if rid.is_valid():
 				count += 1
 	for rid in [_sampler, _mip_sampler, _black_tex, _varr, _vbuf]:
@@ -1562,10 +1577,10 @@ static func apply_texture_aliases(textures: Dictionary, texture_aliases: Diction
 		var storage = texture_aliases[member]
 		if member == storage:
 			continue
-		var record: RID = textures.get(storage, RID())
+		var record: RID = _record_rid(textures.get(storage, RID()))
 		if not record.is_valid():
 			continue
-		var existing: RID = textures.get(member, RID())
+		var existing: RID = _record_rid(textures.get(member, RID()))
 		textures[member] = record
 		if existing.is_valid() and existing != record and not freed.has(existing):
 			freed[existing] = true
@@ -1588,7 +1603,7 @@ func get_resource_plan(graph: Dictionary) -> Dictionary:
 	for tex_id in textures:
 		if str(tex_id).begins_with("global"):
 			continue
-		var record: RID = _textures.get(tex_id, RID())
+		var record: RID = _record_rid(_textures.get(tex_id, RID()))
 		if not record.is_valid():
 			continue
 		if not records.has(record):
@@ -1679,8 +1694,8 @@ func _reuse_pingpong(tex_id: String, levels: int, previous_surfaces: Dictionary,
 	var write_id: String = prior.get("write", "")
 	if prev_mip.get(read_id) != levels or prev_mip.get(write_id) != levels:
 		return false
-	var read_rid: RID = _textures.get(read_id, RID())
-	var write_rid: RID = _textures.get(write_id, RID())
+	var read_rid: RID = _record_rid(_textures.get(read_id, RID()))
+	var write_rid: RID = _record_rid(_textures.get(write_id, RID()))
 	if not read_rid.is_valid() or not write_rid.is_valid() or read_rid == write_rid \
 			or not _owned_textures.has(read_rid) or not _owned_textures.has(write_rid):
 		return false
@@ -1695,8 +1710,8 @@ func _alloc_pingpong(tex_id: String, w: int, h: int, fmt: int, mip_levels: int =
 		prior_dims: Vector2i = Vector2i()) -> void:
 	var read_key := tex_id + "_read"
 	var write_key := tex_id + "_write"
-	var old_read: RID = _textures.get(read_key, RID())
-	var old_write: RID = _textures.get(write_key, RID())
+	var old_read: RID = _record_rid(_textures.get(read_key, RID()))
+	var old_write: RID = _record_rid(_textures.get(write_key, RID()))
 	_textures[read_key] = _make_tex(w, h, fmt, mip_levels)
 	_textures[write_key] = _make_tex(w, h, fmt, mip_levels)
 	if persistent and prior_dims.x > 0 and prior_read.is_valid() and prior_write.is_valid():
@@ -1796,7 +1811,7 @@ func _draw_resample(src: RID, dst: RID, src_dims: Vector2i, dst_dims: Vector2i,
 		_mip_shader = shader
 	var fb := rd.framebuffer_create([dst])
 	var fmt := rd.framebuffer_get_format(fb)
-	var pipeline: RID = _mip_pipelines.get(fmt, RID())
+	var pipeline: RID = _record_rid(_mip_pipelines.get(fmt, RID()))
 	if not pipeline.is_valid():
 		var blend := RDPipelineColorBlendState.new()
 		blend.attachments.push_back(RDPipelineColorBlendStateAttachment.new())
@@ -1840,7 +1855,7 @@ func _draw_resample(src: RID, dst: RID, src_dims: Vector2i, dst_dims: Vector2i,
 # Scratch texture for one mip-level render, cached per (size, format).
 func _scratch_tex(size: Vector2i, fmt: int) -> RID:
 	var key := Vector3i(size.x, size.y, fmt)
-	var rid: RID = _mip_scratch.get(key, RID())
+	var rid: RID = _record_rid(_mip_scratch.get(key, RID()))
 	if not rid.is_valid():
 		rid = _make_tex(size.x, size.y, fmt, 1)
 		_mip_scratch[key] = rid
@@ -1870,7 +1885,7 @@ func _generate_mipmaps() -> void:
 		return
 	for tex_id in _mip_targets:
 		var levels: int = _tex_mip.get(tex_id, 1)
-		var rid: RID = _textures.get(tex_id, RID())
+		var rid: RID = _record_rid(_textures.get(tex_id, RID()))
 		if levels <= 1 or not rid.is_valid():
 			continue
 		# Double-buffered half keys ("global_x_read"/"_write") have no direct
@@ -3451,9 +3466,9 @@ func _resolve_read(tex_id: String) -> RID:
 	if tex_id == "none" or tex_id == "":
 		return _black_tex
 	if _pingpong.has(tex_id):
-		return _textures[_frame_read[_pingpong[tex_id]]]
+		return _record_rid(_textures[_frame_read[_pingpong[tex_id]]])
 	if _textures.has(tex_id):
-		return _textures[tex_id]
+		return _record_rid(_textures[tex_id])
 	return _black_tex
 
 # texId of the buffer an input texId samples FROM ("" for none/unknown → black tex).
@@ -3473,9 +3488,9 @@ func _read_tex_id(tex_id: String) -> String:
 # write buffer. Returns an invalid RID if the target is genuinely missing.
 func _resolve_write(tex_id: String) -> RID:
 	if _pingpong.has(tex_id):
-		return _textures[_frame_write[_pingpong[tex_id]]]
+		return _record_rid(_textures[_frame_write[_pingpong[tex_id]]])
 	if _textures.has(tex_id):
-		return _textures[tex_id]
+		return _record_rid(_textures[tex_id])
 	return RID()
 
 # Declared set-0 samplers for an assembled shader, parsed once and cached by cache_key.
