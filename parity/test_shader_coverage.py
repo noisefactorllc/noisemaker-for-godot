@@ -3,8 +3,11 @@
 
 import json
 import re
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -22,11 +25,14 @@ def missing_required_shaders():
         for pass_spec in definition.get("passes", []):
             program = pass_spec["program"]
             base = SHADERS / namespace / effect / program
-            fragment = base.with_suffix(".glsl")
+            # Godot's backend loads `<prog>.glsl`, so the program name is a literal
+            # suffix: Path.with_suffix() would drop everything after a dot in the
+            # program name, hiding a missing file instead of reporting it.
+            fragment = base.parent / (program + ".glsl")
             if not fragment.is_file():
                 missing.append(fragment.relative_to(ADDON).as_posix())
             if pass_spec.get("drawMode") in {"points", "billboards", "triangles"}:
-                vertex = base.with_suffix(".vert.glsl")
+                vertex = base.parent / (program + ".vert.glsl")
                 if not vertex.is_file():
                     missing.append(vertex.relative_to(ADDON).as_posix())
     return missing
@@ -118,6 +124,38 @@ def prng_branched_sign_folds():
 class ShaderCoverageTests(unittest.TestCase):
     def test_every_definition_pass_has_its_required_shader_stages(self):
         self.assertEqual([], missing_required_shaders())
+
+    def test_dotted_program_name_resolves_to_literal_glsl_filename(self):
+        # A program name is a literal `<prog>.glsl` suffix on disk. The gate must
+        # report a missing shader named exactly that file, not a path truncated at
+        # the dot (Path.with_suffix would map "render.foo" onto "render.glsl").
+        with tempfile.TemporaryDirectory(prefix="nm-shader-coverage-") as tmp:
+            root = Path(tmp)
+            definitions = root / "definitions"
+            shaders = root / "shaders" / "effects"
+            (definitions / "synth").mkdir(parents=True)
+            (shaders / "synth" / "dotted").mkdir(parents=True)
+            definition = {
+                "name": "dotted",
+                "namespace": "synth",
+                "func": "dotted",
+                "passes": [{"program": "render.foo", "drawMode": "points"}],
+            }
+            (definitions / "synth" / "dotted.json").write_text(json.dumps(definition))
+            with mock.patch.multiple(
+                sys.modules[__name__],
+                ADDON=root,
+                DEFINITIONS=definitions,
+                SHADERS=shaders,
+            ):
+                missing = missing_required_shaders()
+        self.assertEqual(
+            missing,
+            [
+                "shaders/effects/synth/dotted/render.foo.glsl",
+                "shaders/effects/synth/dotted/render.foo.vert.glsl",
+            ],
+        )
 
     def test_no_shader_function_takes_an_msl_reserved_name(self):
         self.assertEqual([], msl_reserved_declarations())
