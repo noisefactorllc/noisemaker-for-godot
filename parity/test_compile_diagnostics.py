@@ -126,6 +126,89 @@ class RenderGraphCompileDiagnosticsTests(unittest.TestCase):
             self.assertIn("NM_BATCH name=invalid ok=false", log, log)
             self.assertFalse(out.exists(), log)
 
+    def test_graph_with_non_object_compile_error_fails_cleanly(self):
+        """A hand-written --graph file may carry a non-object compileError: it must report the
+        rejection, not raise a property-access error on the scalar and hang."""
+        with tempfile.TemporaryDirectory(prefix="nm-compile-diag-") as tmp:
+            root = Path(tmp)
+            graph = root / "graph.json"
+            graph.write_text(json.dumps({"compileError": "rejected"}))
+            out = root / "graph.png"
+            result = _run(RENDERER, ["--graph", str(graph), "--out", str(out), "--size", "32"])
+            log = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, log)
+            self.assertIn("compile failed (stage=): no render", log, log)
+            self.assertNotIn("SCRIPT ERROR", log, log)
+            self.assertFalse(out.exists(), log)
+
+    def test_graph_with_object_compile_error_reports_stage(self):
+        """The object form keeps reporting the stage it carries."""
+        with tempfile.TemporaryDirectory(prefix="nm-compile-diag-") as tmp:
+            root = Path(tmp)
+            graph = root / "graph.json"
+            graph.write_text(json.dumps({"compileError": {"stage": "validate", "diagnostics": []}}))
+            out = root / "graph.png"
+            result = _run(RENDERER, ["--graph", str(graph), "--out", str(out), "--size", "32"])
+            log = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, log)
+            self.assertIn("compile failed (stage=validate): no render", log, log)
+            self.assertNotIn("SCRIPT ERROR", log, log)
+            self.assertFalse(out.exists(), log)
+
+    def test_trailing_flag_without_value_reports_usage(self):
+        """A flag at the end of the argument list has no value to read; the run must exit with
+        usage instead of reading past the array."""
+        for flag in ("--size", "--dsl", "--out", "--tiles", "--run-seconds"):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory(
+                    prefix="nm-compile-diag-") as tmp:
+                root = Path(tmp)
+                dsl = root / "program.dsl"
+                dsl.write_text(VALID)
+                out = root / "usage.png"
+                result = _run(RENDERER, ["--dsl", str(dsl), "--out", str(out), "--size", "32",
+                                         flag])
+                log = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, log)
+                self.assertIn("usage: --", log, log)
+                self.assertNotIn("SCRIPT ERROR", log, log)
+                self.assertFalse(out.exists(), log)
+
+    def test_malformed_tiles_value_reports_usage(self):
+        """--tiles takes <cols>x<rows>. A value without the separator (or with an empty, extra
+        or non-positive side) must be rejected as a usage error, not read past the split."""
+        for value in ("8", "", "8x", "8x0", "axb", "8x8x8", "1.5x1.5"):
+            with self.subTest(tiles=value), tempfile.TemporaryDirectory(
+                    prefix="nm-compile-diag-") as tmp:
+                root = Path(tmp)
+                dsl = root / "program.dsl"
+                dsl.write_text(VALID)
+                out = root / "tiles.png"
+                result = _run(RENDERER, ["--dsl", str(dsl), "--out", str(out), "--size", "32",
+                                         "--tiles", value])
+                log = result.stdout + result.stderr
+                self.assertNotIn("SCRIPT ERROR", log, log)
+                self.assertEqual(result.returncode, 1, log)
+                self.assertIn("bad --tiles value:", log, log)
+                self.assertIn("usage: --", log, log)
+                self.assertNotIn("RD_NULL", log, log)
+                self.assertFalse(out.exists(), log)
+
+    def test_unparsable_graph_file_is_rejected_without_rendering(self):
+        """A truncated or non-JSON --graph file parses to no object: report it and stop before
+        touching the RenderingDevice."""
+        with tempfile.TemporaryDirectory(prefix="nm-compile-diag-") as tmp:
+            root = Path(tmp)
+            graph = root / "graph.json"
+            graph.write_text('{"passes": [')
+            out = root / "graph.png"
+            result = _run(RENDERER, ["--graph", str(graph), "--out", str(out), "--size", "32"])
+            log = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, log)
+            self.assertIn("bad graph:", log, log)
+            self.assertNotIn("SCRIPT ERROR", log, log)
+            self.assertNotIn("RD_NULL", log, log)
+            self.assertFalse(out.exists(), log)
+
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")
 class PresentCompileDiagnosticsTests(unittest.TestCase):
@@ -177,6 +260,25 @@ class PresentCompileDiagnosticsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, log)
             self.assertIn("cannot read dsl:", log, log)
             self.assertFalse(out.exists(), log)
+
+    def test_trailing_flag_without_value_reports_usage(self):
+        """present.gd shares the argument loop shape: a flag in final position has no value and
+        must report usage instead of reading past the end of the array."""
+        for flag in ("--dsl", "--size", "--seconds", "--out"):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory(
+                    prefix="nm-present-diag-") as tmp:
+                root = Path(tmp)
+                dsl = root / "program.dsl"
+                dsl.write_text(VALID)
+                out = root / "usage.png"
+                result = _run(PRESENT, ["--dsl", str(dsl), "--out", str(out), "--size", "32",
+                                        flag])
+                log = result.stdout + result.stderr
+                self.assertNotIn("SCRIPT ERROR", log, log)
+                self.assertEqual(result.returncode, 1, log)
+                self.assertIn("usage: --", log, log)
+                self.assertNotIn("RD_NULL", log, log)
+                self.assertFalse(out.exists(), log)
 
 
 @unittest.skipUnless(GODOT.exists(), f"Godot binary not found: {GODOT}")

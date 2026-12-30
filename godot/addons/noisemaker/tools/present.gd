@@ -11,6 +11,10 @@ const Orchestrator := preload("res://addons/noisemaker/compiler/graph/orchestrat
 const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
 const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
 
+const USAGE := "usage: -- --dsl <abs.dsl> --out <abs.png> [--size 512] [--seconds 30]"
+# Flags that consume the following argument; a flag in final position has no value to read.
+const VALUE_FLAGS := ["--dsl", "--out", "--size", "--seconds"]
+
 func _init() -> void:
 	_run()
 
@@ -22,6 +26,10 @@ func _run() -> void:
 	var seconds := 30
 	var i := 0
 	while i < a.size():
+		if a[i] in VALUE_FLAGS and i + 1 >= a.size():
+			printerr("missing value for ", a[i])
+			printerr(USAGE)
+			quit(1); return
 		match a[i]:
 			"--dsl": dsl_path = a[i + 1]; i += 2
 			"--out": out_path = a[i + 1]; i += 2
@@ -29,7 +37,7 @@ func _run() -> void:
 			"--seconds": seconds = int(a[i + 1]); i += 2
 			_: i += 1
 	if dsl_path == "" or out_path == "":
-		printerr("usage: -- --dsl <dsl> --out <png> [--size 512] [--seconds 30]")
+		printerr(USAGE)
 		quit(1); return
 
 	var src := FileAccess.get_file_as_string(dsl_path)

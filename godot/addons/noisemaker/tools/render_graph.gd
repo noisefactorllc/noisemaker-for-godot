@@ -16,6 +16,12 @@ const Orchestrator := preload("res://addons/noisemaker/compiler/graph/orchestrat
 const EffectRegistry := preload("res://addons/noisemaker/compiler/lang/effect_registry.gd")
 const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
 
+const USAGE := "usage: -- (--dsl <abs.dsl> | --graph <abs.json>) --out <abs.png> [--size 256] [--run-seconds N --sample-every S] | --batch-manifest <json>"
+# Every flag that consumes the following argument. A flag in final position has nothing to
+# read, so the loop rejects it as a usage error instead of indexing past the array.
+const VALUE_FLAGS := ["--batch-manifest", "--graph", "--dsl", "--out", "--size", "--width",
+	"--height", "--run-seconds", "--sample-every", "--render-scale", "--tiles", "--tile-margin"]
+
 func _init() -> void:
 	var a := OS.get_cmdline_user_args()
 	var graph_path := ""
@@ -34,6 +40,10 @@ func _init() -> void:
 	var tile_margin := 0
 	var i := 0
 	while i < a.size():
+		if a[i] in VALUE_FLAGS and i + 1 >= a.size():
+			printerr("missing value for ", a[i])
+			printerr(USAGE)
+			quit(1); return
 		match a[i]:
 			"--batch-manifest":
 				batch_manifest_path = a[i + 1]; i += 2
@@ -61,6 +71,11 @@ func _init() -> void:
 				render_scale = int(a[i + 1]); i += 2
 			"--tiles":
 				var parts: PackedStringArray = a[i + 1].split("x")
+				if parts.size() != 2 or not parts[0].is_valid_int() or not parts[1].is_valid_int() \
+						or int(parts[0]) <= 0 or int(parts[1]) <= 0:
+					printerr("bad --tiles value: ", a[i + 1], " (expected <cols>x<rows>)")
+					printerr(USAGE)
+					quit(1); return
 				tiles = Vector2i(int(parts[0]), int(parts[1])); i += 2
 			"--tile-margin":
 				tile_margin = int(a[i + 1]); i += 2
@@ -70,7 +85,7 @@ func _init() -> void:
 		_run_batch(batch_manifest_path)
 		return
 	if (graph_path == "" and dsl_path == "") or out_path == "":
-		printerr("usage: -- (--dsl <dsl> | --graph <json>) --out <png> [--size 256] [--run-seconds N --sample-every S] | --batch-manifest <json>")
+		printerr(USAGE)
 		quit(1); return
 	var ok := _render_request(graph_path, dsl_path, out_path, size, run_seconds, sample_every_sec,
 			texture_pooling, media_fixture, render_scale, tiles, tile_margin, width, height)
@@ -136,7 +151,13 @@ func _render_request(graph_path: String, dsl_path: String, out_path: String, siz
 	if graph.has("compileError"):
 		# The compiler rejected the DSL before expansion; the orchestrator already
 		# printed each NM_COMPILE_DIAG line to stderr. Nothing renders, and the request fails.
-		printerr("compile failed (stage=", graph["compileError"].get("stage", ""), "): no render")
+		# A hand-written graph may carry the error as a plain value, so read the stage only
+		# when it is present as a field.
+		var rejected = graph["compileError"]
+		var stage := ""
+		if rejected is Dictionary:
+			stage = str(rejected.get("stage", ""))
+		printerr("compile failed (stage=", stage, "): no render")
 		return false
 
 	var rd := RenderingServer.create_local_rendering_device()
