@@ -112,5 +112,141 @@ class FeedbackSurfacePlanTests(unittest.TestCase):
         self.assertNotIn("SCRIPT ERROR", output, output)
 
 
+    def test_plan_and_resolution_boundaries(self):
+        script = """
+            extends SceneTree
+
+            const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
+
+            var failures: Array = []
+
+            func _eq(label: String, actual, expected) -> void:
+                if str(actual) != str(expected):
+                    failures.append(label + ": expected " + str(expected) + " got " + str(actual))
+
+            func _ances(label: String, plan: Dictionary, key: String) -> void:
+                if plan != {key: true}:
+                    failures.append(label + ": unexpected plan " + str(plan))
+
+            func _flat(label: String, plan: Dictionary) -> void:
+                if not plan.is_empty():
+                    failures.append(label + ": planned double-buffering " + str(plan))
+
+            func _cases():
+                var backend = Backend.new()
+
+                # Malformed graph shapes plan nothing instead of faulting.
+                _flat("empty graph", backend.call("_pingpong_surfaces", {}))
+                _flat("non-array passes", backend.call("_pingpong_surfaces", {"passes": {"a": 1}}))
+                _flat("null passes", backend.call("_pingpong_surfaces", {"passes": null}))
+                _flat("scalar pass entry", backend.call("_pingpong_surfaces", {"passes": [1, 2]}))
+                _flat("array outputs", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {}, "outputs": ["global_o0"]}]}))
+                _flat("array inputs", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": ["global_o0"], "outputs": {"color": "global_o0"}}]}))
+                _flat("missing inputs key", backend.call("_pingpong_surfaces", {
+                    "passes": [{"outputs": {"color": "global_o0"}}]}))
+                _flat("empty passes", backend.call("_pingpong_surfaces", {"passes": []}))
+                _flat("empty pass entries", backend.call("_pingpong_surfaces", {
+                    "passes": [{}, {"inputs": {}, "outputs": {}}]}))
+                _flat("non-string input value", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {"src": 5}, "outputs": {"color": "global_5"}}]}))
+
+                # Only global_ ids are double-buffered: the present target and
+                # case-variant ids keep a single flat texture.
+                _flat("present target read+write", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {"src": "o0"}, "outputs": {"color": "o0"}}]}))
+                _flat("case-variant id", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {"src": "Global_c"}, "outputs": {"color": "Global_c"}}]}))
+
+                # Same-pass read+write AFTER the first write elsewhere is still a hazard.
+                _ances("in-place after first write", backend.call("_pingpong_surfaces", {
+                    "passes": [
+                        {"inputs": {}, "outputs": {"color": "global_p"}},
+                        {"inputs": {"src": "global_p"}, "outputs": {"color": "global_p"}},
+                    ]}), "global_p")
+                _ances("in-place single pass", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {"src": "global_s"}, "outputs": {"color": "global_s"}}]}),
+                    "global_s")
+
+                # One hazardous surface does not suppress the others.
+                var both: Dictionary = backend.call("_pingpong_surfaces", {
+                    "passes": [
+                        {"inputs": {"a": "global_a"}, "outputs": {"color": "global_a"}},
+                        {"inputs": {"b": "global_b"}, "outputs": {"color": "global_b"}},
+                    ]})
+                if both != {"global_a": true, "global_b": true}:
+                    failures.append("two hazards: unexpected plan " + str(both))
+
+                # Write-then-read in a later pass, and read-only external globals, stay flat.
+                _flat("forward dependency", backend.call("_pingpong_surfaces", {
+                    "passes": [
+                        {"inputs": {}, "outputs": {"color": "global_q"}},
+                        {"inputs": {"src": "global_q"}, "outputs": {"color": "node_out"}},
+                    ]}))
+                _flat("read-only external", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {"src": "global_ext"}, "outputs": {"color": "node_out"}}]}))
+                _flat("none sentinel", backend.call("_pingpong_surfaces", {
+                    "passes": [{"inputs": {"src": "none"}, "outputs": {"color": "global_n"}}]}))
+
+                # Duplicate writes keep the earliest first-write index, so a later read of an
+                # unrelated surface does not retroactively mark the rewritten one.
+                _ances("duplicate writes", backend.call("_pingpong_surfaces", {
+                    "passes": [
+                        {"inputs": {"src": "global_d"}, "outputs": {"a": "global_d2"}},
+                        {"inputs": {}, "outputs": {"b": "global_d"}},
+                        {"inputs": {"src": "global_d2"}, "outputs": {"c": "global_d"}},
+                    ]}), "global_d")
+
+                # Malformed resolver state resolves nothing rather than faulting.
+                backend.render_surface_tex = "global_o0"
+                backend.set("_frame_read", {})
+                backend.set("_surfaces", {})
+                backend.set("_pingpong", {"global_o0": 5})
+                _eq("non-string bare name", backend.call("_render_surface_read_tex_id"), "")
+                backend.set("_pingpong", {"global_o0": "o0"})
+                backend.set("_surfaces", {"o0": 3})
+                _eq("non-dictionary record", backend.call("_render_surface_read_tex_id"), "")
+                backend.set("_surfaces", {"o0": {"write": "global_o0_write"}})
+                _eq("record without read half", backend.call("_render_surface_read_tex_id"), "")
+                backend.set("_surfaces", {"o0": {"read": "", "write": "w"}})
+                _eq("empty read half", backend.call("_render_surface_read_tex_id"), "")
+                _eq("unresolved rid is invalid", backend.call("_render_surface_rid").is_valid(), false)
+                backend.set("_surfaces", {"o0": {"read": "global_o0_read", "write": "w"}})
+                backend.set("_pingpong", {})
+                backend.render_surface_tex = "global_absent"
+                _eq("absent flat surface", backend.call("_render_surface_read_tex_id"), "global_absent")
+                # A pingpong entry with no frame binding and no surface record resolves
+                # nothing rather than falling through to the flat id.
+                backend.render_surface_tex = "global_o0"
+                backend.set("_pingpong", {"global_o0": "ghost"})
+                _eq("bare without binding or record", backend.call("_render_surface_read_tex_id"), "")
+                # A blank frame binding wins over the record and yields "".
+                backend.set("_frame_read", {"ghost": ""})
+                _eq("blank frame binding", backend.call("_render_surface_read_tex_id"), "")
+                # Blank surface selection short-circuits even with populated maps.
+                backend.set("_frame_read", {"ghost": "global_o0_write"})
+                _eq("populated frame binding", backend.call("_render_surface_read_tex_id"), "global_o0_write")
+                backend.render_surface_tex = ""
+                _eq("blank selection", backend.call("_render_surface_read_tex_id"), "")
+                _eq("blank selection rid", backend.call("_render_surface_rid").is_valid(), false)
+
+            func _init() -> void:
+                _cases()
+                if not failures.is_empty():
+                    for f in failures:
+                        printerr("FEEDBACK_BOUNDARY_TEST: FAIL ", f)
+                    quit(1)
+                    return
+                print("FEEDBACK_BOUNDARY_TEST: PASS")
+                quit(0)
+        """
+        result = self._run_godot_script(script)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("FEEDBACK_BOUNDARY_TEST: PASS", output, output)
+        self.assertNotIn("SCRIPT ERROR", output, output)
+
+
 if __name__ == "__main__":
     unittest.main()

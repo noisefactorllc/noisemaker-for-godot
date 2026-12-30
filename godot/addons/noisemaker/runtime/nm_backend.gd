@@ -275,11 +275,13 @@ func _render_surface_read_tex_id() -> String:
 	if render_surface_tex == "":
 		return ""
 	if _pingpong.has(render_surface_tex):
-		var bare: String = _pingpong[render_surface_tex]
+		var bare = _pingpong[render_surface_tex]
+		if not (bare is String):
+			return ""
 		if _frame_read.has(bare):
 			return str(_frame_read[bare])
-		var rec: Dictionary = _surfaces.get(bare, {})
-		if rec.has("read"):
+		var rec = _surfaces.get(bare, {})
+		if rec is Dictionary and rec.has("read"):
 			return str(rec["read"])
 		return ""
 	return render_surface_tex
@@ -1621,31 +1623,46 @@ func get_resource_plan(graph: Dictionary) -> Dictionary:
 # _has_feedback condition, per-surface.
 func _pingpong_surfaces(graph: Dictionary) -> Dictionary:
 	var passes = graph.get("passes", [])
+	if not (passes is Array):
+		return {}
 	var first_write := {}
 	for i in passes.size():
-		for k in passes[i].get("outputs", {}):
-			var t := str(passes[i]["outputs"][k])
+		var p = passes[i]
+		if not (p is Dictionary):
+			continue
+		var outs = p.get("outputs", {})
+		if not (outs is Dictionary):
+			continue
+		for k in outs:
+			var t := str(outs[k])
 			if t.begins_with("global_") and not first_write.has(t):
 				first_write[t] = i
 	var out := {}
 	for i in passes.size():
+		var p = passes[i]
+		if not (p is Dictionary):
+			continue
+		var ins = p.get("inputs", {})
+		var outs = p.get("outputs", {})
+		if not (ins is Dictionary) or not (outs is Dictionary):
+			continue
 		# (a) Same-pass IN-PLACE read+write (nsPressure Jacobi, nsAdvect): a pass that
 		# samples a global surface it ALSO writes is a read-after-write hazard needing a
 		# read/write pair, regardless of where the surface's first write lands. Missing this
 		# raced the nav pressure/velocity solves into run-to-run nondeterminism (the
 		# first-write test below only catches reads AT OR BEFORE the first write).
 		var in_set := {}
-		for k in passes[i].get("inputs", {}):
-			var t := str(passes[i]["inputs"][k])
+		for k in ins:
+			var t := str(ins[k])
 			if t.begins_with("global_"):
 				in_set[t] = true
-		for k in passes[i].get("outputs", {}):
-			var t := str(passes[i]["outputs"][k])
+		for k in outs:
+			var t := str(outs[k])
 			if in_set.has(t):
 				out[t] = true
 		# (b) Read at-or-before the surface's first write (feedback / same-pass seed hazard).
-		for k in passes[i].get("inputs", {}):
-			var t := str(passes[i]["inputs"][k])
+		for k in ins:
+			var t := str(ins[k])
 			if t != "none" and t.begins_with("global_") and first_write.has(t) and i <= first_write[t]:
 				out[t] = true
 	return out
