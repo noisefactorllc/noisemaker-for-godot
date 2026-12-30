@@ -4053,7 +4053,14 @@ func _snapshot_surface() -> Image:
 # JS Math.round(v*255) semantics for the reference's capture: half-up in f64,
 # clamped to [0,255] exactly like the reference's Math.max(0, Math.min(255, .)).
 static func _capture_byte(v: float) -> int:
-	return clampi(floori(v * 255.0 + 0.5), 0, 255)
+	# Clamp in float BEFORE the int conversion. floori() saturates to INT64_MIN once
+	# v * 255.0 + 0.5 exceeds 2^63 (any v > ~3.6e16, reachable on the rgba32f readback
+	# path), which would then be clamped to 0 instead of the reference's 255.
+	# is_nan() is explicit because the reference writes Math.round(NaN) into a byte
+	# buffer, which stores 0.
+	if is_nan(v):
+		return 0
+	return clampi(floori(clampf(v, 0.0, 1.0) * 255.0 + 0.5), 0, 255)
 
 func save_surface_png(path: String) -> bool:
 	var img := _snapshot_surface()
