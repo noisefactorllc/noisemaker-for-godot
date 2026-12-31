@@ -174,6 +174,131 @@ class DumpToolInheritsSeedTests(unittest.TestCase):
         self.assertNotIn("inheritsSeed", args["gain"])
         self.assertEqual(args["gain"]["default"], 1)
 
+    def run_raw(self, name, *args, effects=None):
+        """Run a tool without asserting success, returning the raw result."""
+        return subprocess.run(
+            ["node", str(TOOLS / name), str(effects or self.effects),
+             *map(str, args)],
+            capture_output=True, text=True, timeout=120, cwd=str(REPO),
+            env=self.env,
+        )
+
+    def effect_dir(self, label, definitions):
+        directory = self.root / ("effects-" + label)
+        for definition in definitions:
+            _write(directory, "synth/life.json", json.dumps(definition))
+        return directory
+
+    def resolved_for(self, out, name):
+        """The seed argument as this tool reports it."""
+        if name == "dump-graph.mjs":
+            return out["passes"][0]["uniforms"]["matrixSeed"]
+        return out["resolved"]["matrixSeed"]
+
+    def test_each_program_inherits_its_own_seed(self):
+        """Seeds must not leak between programs in a single invocation."""
+        other = self.root / "program-other.dsl"
+        other.write_text(PROGRAM.replace("seed %d" % SEED,
+                                         "seed %d" % (SEED + 1)))
+        expected = (SEED * 31 + 461) % 1000
+        other_expected = ((SEED + 1) * 31 + 461) % 1000
+        self.assertNotEqual(expected, other_expected)
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs"):
+            result = self.run_raw(name, self.program, other)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            dumped = json.loads(result.stdout)
+            self.assertEqual(self.resolved_for(dumped[str(self.program)]["out"],
+                                               name), expected, name)
+            self.assertEqual(self.resolved_for(dumped[str(other)]["out"], name),
+                             other_expected, name)
+
+    def test_a_zero_seed_is_a_seed_and_not_the_static_default(self):
+        """`seed 0` still resolves through the seed argument, not the default."""
+        program = self.root / "program-zero.dsl"
+        program.write_text("search synth, points, render\nseed 0\n"
+                           "noise().life().write(o0)\nrender(o0)\n")
+        expected = (0 * 31 + 461) % 1000
+        self.assertNotEqual(expected, STATIC_DEFAULT)
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs"):
+            result = self.run_raw(name, program)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = json.loads(result.stdout)[str(program)]["out"]
+            self.assertEqual(self.resolved_for(out, name), expected, name)
+
+    def test_false_inherits_seed_is_not_forwarded(self):
+        """An explicit false drops the field and keeps the static default.
+
+        The tools forward the field conditionally, so a present-but-false
+        flag must not be emitted as `inheritsSeed: false`.
+        """
+        definition = json.loads(json.dumps(EFFECT))
+        definition["globals"]["matrixSeed"]["inheritsSeed"] = False
+        effects = self.effect_dir("false-flag", [definition])
+        registry = self.run_raw("dump-registry.mjs", effects=effects)
+        self.assertEqual(registry.returncode, 0, registry.stderr)
+        args = {a["name"]: a
+                for a in json.loads(registry.stdout)["ops"]["synth.life"]["args"]}
+        self.assertNotIn("inheritsSeed", args["matrixSeed"])
+        self.assertEqual(args["matrixSeed"]["default"], STATIC_DEFAULT)
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs"):
+            result = self.run_raw(name, self.program, effects=effects)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = json.loads(result.stdout)[str(self.program)]["out"]
+            self.assertEqual(self.resolved_for(out, name), STATIC_DEFAULT, name)
+
+    def test_definition_without_globals_yields_no_arguments(self):
+        """An effect with no globals resolves to nothing, not to an error."""
+        definition = json.loads(json.dumps(EFFECT))
+        definition["globals"] = {}
+        effects = self.effect_dir("no-globals", [definition])
+        registry = self.run_raw("dump-registry.mjs", effects=effects)
+        self.assertEqual(registry.returncode, 0, registry.stderr)
+        self.assertEqual(json.loads(registry.stdout)["ops"]["synth.life"]["args"],
+                         [])
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs"):
+            result = self.run_raw(name, self.program, effects=effects)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = json.loads(result.stdout)[str(self.program)]["out"]
+            resolved = (out["passes"][0]["uniforms"] if name == "dump-graph.mjs"
+                        else out["resolved"])
+            self.assertEqual(resolved, {}, name)
+
+    def test_unreadable_program_is_reported_per_file(self):
+        """A missing program fails its own entry without aborting the run."""
+        missing = self.root / "does-not-exist.dsl"
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs"):
+            result = self.run_raw(name, missing)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            entry = json.loads(result.stdout)[str(missing)]
+            self.assertIs(entry["ok"], False, name)
+            self.assertIn("ENOENT", entry["error"], name)
+            self.assertNotIn("out", entry, name)
+
+    def test_malformed_definition_json_fails_loudly(self):
+        """Broken JSON is a tool error, never a silently empty registry."""
+        effects = self.root / "effects-malformed"
+        _write(effects, "synth/life.json", "{not json\n")
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs", "dump-registry.mjs"):
+            result = self.run_raw(name, self.program, effects=effects)
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertEqual(result.stdout, "", name)
+
+    def test_non_object_definition_fails_loudly(self):
+        """A JSON `null` definition is a tool error, not an empty dump."""
+        effects = self.root / "effects-null"
+        _write(effects, "synth/life.json", "null\n")
+        for name in ("dump-validate.mjs", "dump-expand.mjs",
+                     "dump-graph.mjs", "dump-registry.mjs"):
+            result = self.run_raw(name, self.program, effects=effects)
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertEqual(result.stdout, "", name)
+
     def test_candidate_registry_projects_inherits_seed(self):
         """The GDScript registry builds the same op args the gate compares.
 
