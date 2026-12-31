@@ -605,8 +605,11 @@ func _clamp_volume_size(value, max_texture_size: int):
 	if (typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT) \
 			or max_texture_size <= 0 or float(value) * float(value) <= max_texture_size:
 		return value
-	var clamped := 16
-	while (clamped * 2) * (clamped * 2) <= max_texture_size and clamped * 2 < float(value):
+	# Grow from the smallest power of two and let the square texel budget decide.
+	# Starting at 16 assumed every device admits 16*16 texels; a limit below 256
+	# then returned 16 anyway and handed the atlas a size it cannot allocate.
+	var clamped := 1
+	while clamped * 2 <= float(value) and (clamped * 2) * (clamped * 2) <= max_texture_size:
 		clamped *= 2
 	return clamped
 

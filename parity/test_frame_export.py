@@ -11,6 +11,11 @@ try:
 except ImportError:  # direct discovery (unittest discover -s parity)
     from godot_floor_noise import without_engine_exit_noise
 
+try:
+    from parity.windowed import no_display_reason
+except ImportError:  # direct discovery (unittest discover -s parity)
+    from windowed import no_display_reason
+
 
 REPO = Path(__file__).resolve().parents[1]
 GODOT = Path(os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/Godot"))
@@ -57,6 +62,13 @@ class FrameExportTests(unittest.TestCase):
         )
 
         output = result.stdout + result.stderr
+        # Only a missing display server skips: the readback probe never ran, so
+        # its absence is an environment fact, not a regression. Any other
+        # non-zero exit keeps flowing into the assertions below.
+        if result.returncode != 0:
+            reason = no_display_reason(output)
+            if reason:
+                raise unittest.SkipTest(f"runner has no display server: {reason}")
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("FRAME_EXPORT_TEST: PASS", output, output)
         self.assertNotIn("ERROR:", without_engine_exit_noise(output), output)
