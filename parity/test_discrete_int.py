@@ -585,6 +585,96 @@ class DiscreteIntTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("TEXTURE_SIZE_FUNCTION_RESOLUTION: PASS", res.stdout)
 
+    def test_authored_precision_reported_before_clamping_against_upper_bound(self):
+        script = """
+            extends SceneTree
+
+            const DiscreteInt := preload("res://addons/noisemaker/compiler/lang/discrete_int.gd")
+            const Backend := preload("res://addons/noisemaker/runtime/nm_backend.gd")
+
+            func _init() -> void:
+                # Authored values are checked for f32 exactness BEFORE any clamp.
+                var authored_hi := DiscreteInt.coerce_discrete_int(16777215.5, null, 10, false)
+                if authored_hi["ok"] or authored_hi["reason"] != "out-of-exact-range":
+                    print("FAIL authored +16777215.5 under max 10 was not a precision error: ", authored_hi)
+                    quit(1); return
+                if authored_hi["value"] != null or authored_hi["out_of_range"]:
+                    print("FAIL authored +16777215.5 reported a clamp instead of precision: ", authored_hi)
+                    quit(1); return
+
+                # A clamp that would have rescued the value must not mask the precision error.
+                var authored_hi_min := DiscreteInt.coerce_discrete_int(16777215.5, 1, 10, false)
+                if authored_hi_min["ok"] or authored_hi_min["reason"] != "out-of-exact-range":
+                    print("FAIL authored +16777215.5 with a min bound was rescued by clamping: ", authored_hi_min)
+                    quit(1); return
+                var authored_limit := DiscreteInt.coerce_discrete_int(-DiscreteInt.DISCRETE_INT_LIMIT, -10, null, false)
+                if authored_limit["ok"] or authored_limit["reason"] != "out-of-exact-range":
+                    print("FAIL authored -2^24 with a max bound was rescued by clamping: ", authored_limit)
+                    quit(1); return
+
+                # The evaluated route clamps first, so it succeeds and flags the clamp.
+                var eval_hi := DiscreteInt.coerce_discrete_int(16777215.5, null, 10, true)
+                if not eval_hi["ok"] or eval_hi["value"] != 10 or not eval_hi["out_of_range"]:
+                    print("FAIL evaluated +16777215.5 under max 10 did not clamp: ", eval_hi)
+                    quit(1); return
+                if eval_hi["rounded"] != 16777216:
+                    print("FAIL evaluated +16777215.5 lost the pre-clamp rounded value: ", eval_hi)
+                    quit(1); return
+
+                # The negative half is still exactly representable, so authored reports no error.
+                var authored_lo := DiscreteInt.coerce_discrete_int(-16777215.5, null, 10, false)
+                if not authored_lo["ok"] or authored_lo["value"] != -16777215:
+                    print("FAIL authored -16777215.5 was not precision-valid: ", authored_lo)
+                    quit(1); return
+                var eval_lo := DiscreteInt.coerce_discrete_int(-16777215.5, null, 10, true)
+                if not eval_lo["ok"] or eval_lo["value"] != -16777215:
+                    print("FAIL evaluated -16777215.5 under max 10: ", eval_lo)
+                    quit(1); return
+                # Precision-valid but out of a min-bounded range: clamps up, still no precision error.
+                var eval_lo_min := DiscreteInt.coerce_discrete_int(-16777215.5, 1, 10, true)
+                if not eval_lo_min["ok"] or eval_lo_min["value"] != 1 or not eval_lo_min["out_of_range"]:
+                    print("FAIL evaluated -16777215.5 under min 1 did not clamp to the bound: ", eval_lo_min)
+                    quit(1); return
+                if eval_lo_min["rounded"] != -16777215:
+                    print("FAIL evaluated -16777215.5 lost the pre-clamp rounded value: ", eval_lo_min)
+                    quit(1); return
+
+                # Signed zero stays canonical on the integer path and is never a clamp.
+                var neg_zero := DiscreteInt.coerce_discrete_int(-0.0, null, 10, false)
+                if not neg_zero["ok"] or neg_zero["out_of_range"] or typeof(neg_zero["value"]) != TYPE_INT or neg_zero["value"] != 0:
+                    print("FAIL signed zero authored: ", neg_zero)
+                    quit(1); return
+                if not (1.0 / DiscreteInt._round_discrete_float(-0.0)) > 0.0:
+                    print("FAIL signed zero rounding kept a negative sign")
+                    quit(1); return
+
+                # End to end: authored function 16777215.5 on an int uniform bounded to 10.
+                var backend := Backend.new()
+                var pass_data := {
+                    "uniforms": {"repeat": {"_ast": {"type": "Func", "src": "16777215.5"}}},
+                    "uniformSpecs": {"repeat": {"type": "int", "min": 1, "max": 10}},
+                }
+                var authored_before = pass_data["uniforms"]["repeat"].duplicate(true)
+                var resolved := backend.resolve_pass_uniforms(pass_data)
+                if not backend.last_resolve_error.is_empty() or resolved.get("repeat") != 10:
+                    print("FAIL resolved integer: ", resolved.get("repeat"), " err=", backend.last_resolve_error)
+                    quit(1); return
+                if str(pass_data["uniforms"]["repeat"]) != str(authored_before):
+                    print("FAIL evaluated route mutated the authored uniform")
+                    quit(1); return
+                var globals := {"repeat": {"type": "int", "default": 1, "min": 1, "max": 10, "uniform": "repeat"}}
+                var bytes: PackedByteArray = backend.pack_with_layout({"repeat": {"slot": 0, "components": "x"}}, globals, pass_data)
+                if bytes.size() != 16 or not backend.last_pack_error.is_empty() or bytes.to_float32_array()[0] != 10.0:
+                    print("FAIL packed ", bytes.size(), " err=", backend.last_pack_error)
+                    quit(1); return
+
+                print("AUTHORED_PRECISION_BEFORE_CLAMP: PASS")
+                quit(0)
+        """
+        res = self._run_godot_script(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("AUTHORED_PRECISION_BEFORE_CLAMP: PASS", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

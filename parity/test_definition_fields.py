@@ -168,6 +168,21 @@ class DefinitionFieldsTests(unittest.TestCase):
                         print("FAIL expected refusal for ", b["func"], " err=", err)
                         quit(1); return
 
+                # Version boundaries: a declared format requires an exact integer version, and
+                # formatVersion must be an exact int (bools are rejected despite int(true) == 1).
+                var no_ver := _make_v2("badVersionMissing")
+                no_ver.erase("version")
+                var bool_ver := _make_v2("badVersionBool")
+                bool_ver["version"] = true
+                var bool_fver := _make_v2("badFormatVersionBool")
+                bool_fver["formatVersion"] = true
+                for b in [no_ver, bool_ver, bool_fver]:
+                    var ver_err := EffectRegistry.validate_definition_fields(b)
+                    reg._register_effect(b)
+                    if ver_err.is_empty() or reg.get_effect("user." + str(b["func"])) != null:
+                        print("FAIL expected version refusal for ", b["func"], " err=", ver_err)
+                        quit(1); return
+
                 print("DEFINITION_FIELDS: PASS")
                 quit(0)
         """
